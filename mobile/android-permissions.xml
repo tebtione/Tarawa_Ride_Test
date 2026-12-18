@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Tarawa Ride — Android Native Permissions (Stage 4)
+  Merge these entries inside <manifest> in:
+    android/app/src/main/AndroidManifest.xml
+  after running: npx cap add android
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Network & WebSocket live dispatch -->
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+  <!-- Passenger pickup pin & live driver GPS tracking across South Tarawa -->
+  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+  <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+
+  <!-- Driver onboarding document & vehicle photo uploads -->
+  <uses-permission android:name="android.permission.CAMERA" />
+  <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+  <uses-permission
+    android:name="android.permission.READ_EXTERNAL_STORAGE"
+    android:maxSdkVersion="32"
+  />
+
+  <!-- Keep GPS features optional so tablets or secondary phones remain installable -->
+  <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+  <uses-feature android:name="android.hardware.camera" android:required="false" />
+
+  <!--
+    Production Security Notes:
+    1. Keep android:usesCleartextTraffic="false" in <application> so all API/WebSocket traffic uses HTTPS/WSS.
+    2. Never request ACCESS_BACKGROUND_LOCATION unless Google Play approves the background location declaration.
+  -->
+</manifest>

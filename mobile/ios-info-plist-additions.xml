@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Tarawa Ride — iOS Info.plist Privacy Usage Descriptions (Stage 4 & Stage 6)
+  Merge these keys inside the top-level <dict> of:
+    ios/App/App/Info.plist
+  after running: npx cap add ios
+
+  Apple App Store Review strictly requires clear, user-facing reasons for each
+  hardware permission before approving submissions.
+-->
+<dict>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>Tarawa Ride uses your location to detect your pickup point in South Tarawa, estimate accurate fares, and show live driver progress during your trip.</string>
+
+  <key>NSCameraUsageDescription</key>
+  <string>Tarawa Ride uses your camera so drivers can capture and upload their Kiribati driver's licence, vehicle registration, insurance certificate, and vehicle inspection photos.</string>
+
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>Tarawa Ride accesses your photo library so you can choose existing licence, registration, or vehicle photos for driver verification.</string>
+
+  <key>ITSAppUsesNonExemptEncryption</key>
+  <false/>
+</dict>

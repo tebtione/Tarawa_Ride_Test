@@ -1,0 +1,6 @@
+{
+  "name": "Meridian Mobility",
+  "description": "Worldwide ride-hailing and transportation platform connecting passengers, drivers, and fleet operators across continents and Pacific Island nations.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
