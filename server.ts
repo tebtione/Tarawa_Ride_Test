@@ -2194,10 +2194,13 @@ function validateDriverVehicleYear(rawYear: unknown, vehicleModel?: string) {
   return { valid: true as const, year: parsedYear };
 }
 
-async function evaluateDriverCompliance(uid: string) {
+async function evaluateDriverCompliance(
+  uid: string,
+  executor: Pick<typeof db, 'select'> = db
+) {
   const [driverRows, docs] = await Promise.all([
-    db.select().from(drivers).where(eq(drivers.uid, uid)).limit(1),
-    db
+    executor.select().from(drivers).where(eq(drivers.uid, uid)).limit(1),
+    executor
       .select()
       .from(driverDocuments)
       .where(eq(driverDocuments.driverUid, uid))
@@ -2206,7 +2209,7 @@ async function evaluateDriverCompliance(uid: string) {
 
   const driver = driverRows[0] || null;
   const driverCountryCode = driver?.countryCode || 'KI';
-  const countryRows = await db
+  const countryRows = await executor
     .select({ commercialInsuranceRequired: countries.commercialInsuranceRequired })
     .from(countries)
     .where(eq(countries.code, driverCountryCode))
@@ -3743,6 +3746,7 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
 
       let location: { lat: number; lng: number } | null = null;
       if (targetOnline) {
+        const transactionCompliance = await evaluateDriverCompliance(lockedDriver.uid, tx);
         const [activeRide] = await tx
           .select({ id: rides.id })
           .from(rides)
@@ -3762,7 +3766,7 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
         if (
           lockedDriver.verificationStatus !== 'approved' ||
           lockedDriver.backgroundCheckStatus !== 'passed' ||
-          !driverCheck.compliance.isReadyToDrive
+          !transactionCompliance.compliance.isReadyToDrive
         ) {
           return {
             error: 'You must be approved and fully verified before going online.',
@@ -4069,12 +4073,13 @@ app.post('/api/driver/rides/:id/accept', requireAuth, async (req: AuthRequest, r
       if (!lockedDriver) {
         return { error: 'Driver profile not found.', status: 404 as const };
       }
+      const transactionCompliance = await evaluateDriverCompliance(lockedDriver.uid, tx);
       if (
         !lockedDriver.isOnline ||
         !isLocationFresh(lockedDriver.lastLocationAt) ||
         lockedDriver.verificationStatus !== 'approved' ||
         lockedDriver.backgroundCheckStatus !== 'passed' ||
-        !driverCheck.compliance.isReadyToDrive
+        !transactionCompliance.compliance.isReadyToDrive
       ) {
         return {
           error: 'You must be online, recently located in your approved operating area, and fully verified to accept a new ride.',
