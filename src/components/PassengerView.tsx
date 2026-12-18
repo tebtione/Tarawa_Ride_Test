@@ -627,10 +627,14 @@ export function PassengerView({
     setPendingMapSpot(null);
   }, [pendingMapSpot]);
 
-  const countryDriverVehicles = useMemo(() => {
-    const matched = driverVehicles.filter((v) => v.countryCode === selectedCountry.code);
-    return matched.length > 0 ? matched : driverVehicles;
-  }, [driverVehicles, selectedCountry.code]);
+  const countryDriverVehicles = useMemo(
+    () =>
+      driverVehicles.filter(
+        (vehicle) =>
+          vehicle.countryCode === selectedCountry.code && vehicle.cityId === selectedCity.id
+      ),
+    [driverVehicles, selectedCountry.code, selectedCity.id]
+  );
 
   useEffect(() => {
     if (countryDriverVehicles.length === 0) return;
@@ -1069,9 +1073,13 @@ export function PassengerView({
         const etaMin = Math.max(2, Math.round((distKm / 32) * 60));
         return { driver: d, distKm, etaMin };
       })
-      .filter((item) => item.driver.countryCode === selectedCountry.code || item.distKm <= 80)
+      .filter(
+        (item) =>
+          item.driver.countryCode === selectedCountry.code &&
+          item.driver.cityId === selectedCity.id
+      )
       .sort((a, b) => a.distKm - b.distKm);
-  }, [onlineDrivers, selectedCountry.code, userLocation, pickup.lat, pickup.lng]);
+  }, [onlineDrivers, selectedCountry.code, selectedCity.id, userLocation, pickup.lat, pickup.lng]);
 
   const visibleDrivers = useMemo(
     () => nearbyDriversWithDistance.map((x) => x.driver),

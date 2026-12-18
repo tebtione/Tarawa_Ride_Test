@@ -287,6 +287,21 @@ function MeridianShell({
       const res = await fetch('/api/public/catalog');
       if (!res.ok) throw new Error('Unable to load regional configuration');
       const data: CatalogState = await res.json();
+      if (firebaseUser) {
+        const availabilityRes = await authFetch('/api/passenger/available-drivers');
+        if (availabilityRes.ok) {
+          const availability = await availabilityRes.json();
+          data.onlineDrivers = availability.onlineDrivers || [];
+          data.driverVehicles = availability.driverVehicles || [];
+        } else {
+          data.onlineDrivers = [];
+          data.driverVehicles = [];
+          setCatalogError('Live driver availability is temporarily unavailable.');
+        }
+      } else {
+        data.onlineDrivers = [];
+        data.driverVehicles = [];
+      }
       setCatalog(data);
       const ki = data.countries.find((c) => c.code === 'KI') || data.countries[0];
       const activeCode =
@@ -308,9 +323,12 @@ function MeridianShell({
         setSelectedCityId(matchingCity.id);
       }
     } catch (err: unknown) {
+      setCatalog((current) =>
+        current ? { ...current, onlineDrivers: [], driverVehicles: [] } : current
+      );
       setCatalogError(err instanceof Error ? err.message : 'Catalog load failed');
     }
-  }, [selectedCountryCode, selectedCityId]);
+  }, [selectedCountryCode, selectedCityId, firebaseUser, authFetch]);
 
   useEffect(() => {
     loadCatalog();
@@ -466,13 +484,6 @@ function MeridianShell({
       wsRef.current?.close();
     };
   }, [identifyWebSocket, loadCatalog]);
-
-  const sendWsEvent = useCallback((event: string, payload: unknown) => {
-    const socket = wsRef.current;
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ event, payload }));
-    }
-  }, []);
 
   const selectedCountry = useMemo(() => {
     if (!catalog) return null;
@@ -832,7 +843,6 @@ function MeridianShell({
                 hasGoogleKey={hasGoogleKey}
                 mapProvider={lowBandwidth ? 'osm_offline' : effectiveMapProvider}
                 wsEvents={wsEvent}
-                sendWsEvent={sendWsEvent}
                 onDriverPresenceChange={loadCatalog}
               />
             )}

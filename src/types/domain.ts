@@ -65,6 +65,7 @@ export interface DriverRecord {
   currentLat: number;
   currentLng: number;
   heading: number;
+  lastLocationAt?: string | null;
   rating: number;
   totalTrips: number;
   availableBalanceUsd?: number;
@@ -331,6 +332,8 @@ export interface PassengerComplianceStatus {
 export interface DriverComplianceStatus {
   hasProfile: boolean;
   commercialInsuranceRequired?: boolean;
+  verificationApproved?: boolean;
+  backgroundCheckPassed?: boolean;
   uploadedDocTypes: string[];
   missingDocTypes: string[];
   requiredDocCount: number;

@@ -319,7 +319,7 @@ export async function runSeed() {
     insurancePolicy: '',
     verificationStatus: 'approved',
     backgroundCheckStatus: 'passed',
-    isOnline: true,
+    isOnline: false,
     currentLat: 1.3312,
     currentLng: 172.9815,
     heading: 90,

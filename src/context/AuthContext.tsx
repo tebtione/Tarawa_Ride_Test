@@ -458,13 +458,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
-    customTokenRef.current = null;
-    tokenRef.current = null;
+    if (driverProfile) {
+      try {
+        await authFetch('/api/driver/availability', {
+          method: 'PATCH',
+          body: JSON.stringify({ isOnline: false }),
+        });
+      } catch {
+        // Server-side stale-location expiry remains the fallback if logout is offline.
+      }
+    }
     try {
       await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
     } catch {
       // Ignore network errors during logout
     }
+    customTokenRef.current = null;
+    tokenRef.current = null;
     if (auth.currentUser) {
       await firebaseSignOut(auth);
     }
@@ -473,7 +483,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setDriverProfile(null);
     setIsOwner(false);
     setAuthError(null);
-  }, []);
+  }, [authFetch, driverProfile]);
 
   const deleteAccount = useCallback(
     async (confirmText: string): Promise<{ ok: boolean; error?: string }> => {

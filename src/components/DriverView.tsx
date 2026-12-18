@@ -57,9 +57,11 @@ interface DriverViewProps {
   hasGoogleKey: boolean;
   mapProvider: 'google' | 'osm_offline';
   wsEvents: { event: string; payload: unknown; timestamp: number } | null;
-  sendWsEvent?: (event: string, payload: unknown) => void;
   onDriverPresenceChange?: () => void;
 }
+
+const DEVELOPMENT_LOCATION_SIMULATION_ENABLED =
+  import.meta.env.DEV && import.meta.env.VITE_ENABLE_DRIVER_LOCATION_SIMULATION === 'true';
 
 function computeBearingDeg(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const toRad = (d: number) => (d * Math.PI) / 180;
@@ -79,7 +81,6 @@ export function DriverView({
   hasGoogleKey,
   mapProvider,
   wsEvents,
-  sendWsEvent,
   onDriverPresenceChange,
 }: DriverViewProps) {
   const { firebaseUser, profile, authFetch, signInWithGoogle, refreshProfile } = useAuth();
@@ -98,10 +99,13 @@ export function DriverView({
   const [payoutMethod, setPayoutMethod] = useState('M-PAiSA / Mobile Wallet');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [availabilityBusy, setAvailabilityBusy] = useState(false);
+  const availabilityBusyRef = useRef(false);
+  const [developmentSimulation, setDevelopmentSimulation] = useState(false);
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [acceptingRideId, setAcceptingRideId] = useState<number | null>(null);
   const [driverLiveCoords, setDriverLiveCoords] = useState<{ lat: number; lng: number; heading: number } | null>(null);
   const driverLiveCoordsRef = useRef<{ lat: number; lng: number; heading: number } | null>(null);
+  const lastLocationPersistAtRef = useRef(0);
   const [simulatingDrive, setSimulatingDrive] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [pickupPinInput, setPickupPinInput] = useState('');
@@ -274,6 +278,11 @@ export function DriverView({
     if (!wsEvents) return;
     if (wsEvents.event === 'ws:reconnected') {
       void loadWorkspace();
+    } else if (wsEvents.event === 'driver:location') {
+      const update = wsEvents.payload as Partial<DriverRecord> & { uid?: string; lat?: number; lng?: number };
+      if (update.uid && update.uid === (driver?.uid || profile?.uid) && typeof update.isOnline === 'boolean') {
+        setDriver((current) => (current ? { ...current, isOnline: update.isOnline! } : current));
+      }
     } else if (wsEvents.event === 'ride:created') {
       const created = wsEvents.payload as RideRecord;
       setOpenRequests((prev) => {
@@ -331,8 +340,14 @@ export function DriverView({
   }, [wsEvents, driverLiveCoords, driver, profile?.uid, loadWorkspace]);
 
   const activeTrip = myTrips.find((r) => ['accepted', 'arriving', 'in_progress'].includes(r.status)) || null;
+  const activeTripRef = useRef<RideRecord | null>(null);
+  const driverRef = useRef<DriverRecord | null>(null);
+  useEffect(() => {
+    activeTripRef.current = activeTrip;
+    driverRef.current = driver;
+  }, [activeTrip, driver]);
 
-  // Lightweight fallback sync every 10s while driver is online or on an active trip (resilient on 3G)
+  // Refresh workspace during availability or an active trip, including after server-side offline transitions.
   useEffect(() => {
     if (!firebaseUser || (!driver?.isOnline && !activeTrip)) return;
     const interval = window.setInterval(() => {
@@ -355,94 +370,128 @@ export function DriverView({
 
   // Broadcast live location helper (WebSocket + state)
   const pushDriverLocation = useCallback(
-    (lat: number, lng: number, heading = 0, persistHttp = false) => {
-      setDriverLiveCoords({ lat, lng, heading });
+    (lat: number, lng: number, heading = 0, persistHttp = false, simulated = false) => {
+      const nextCoords = { lat, lng, heading };
+      driverLiveCoordsRef.current = nextCoords;
+      setDriverLiveCoords(nextCoords);
       setDriver((prev) => (prev ? { ...prev, currentLat: lat, currentLng: lng, heading } : prev));
-      if (driver?.uid && sendWsEvent) {
-        sendWsEvent('driver:location', {
-          uid: driver.uid,
-          lat,
-          lng,
-          heading,
-        });
-      }
-      if (persistHttp && driver) {
+      if (persistHttp && firebaseUser) {
+        lastLocationPersistAtRef.current = Date.now();
         authFetch('/api/driver/location', {
           method: 'POST',
-          body: JSON.stringify({ lat, lng, heading }),
-        }).catch(() => {});
+          body: JSON.stringify({
+            lat,
+            lng,
+            heading,
+            ...(simulated ? { developmentSimulation: true } : {}),
+          }),
+        })
+          .then(async (res) => {
+            if (!res.ok) {
+              const data = await res.json().catch(() => ({}));
+              setStatusMsg(data.error || 'Location update was rejected by the server.');
+              await loadWorkspace();
+            }
+          })
+          .catch(() => {
+            setStatusMsg('Network error updating driver location. Reconnecting will retry.');
+          });
       }
     },
-    [driver, sendWsEvent, authFetch]
+    [firebaseUser, authFetch, loadWorkspace]
   );
 
-  // Continuous real-device GPS watch when driver is Online (and not manually simulating)
+  // Keep location updates alive for availability and active-trip tracking only.
   useEffect(() => {
-    if (!driver?.isOnline || simulatingDrive || !navigator.geolocation) return;
-    let tickCount = 0;
+    if ((!driver?.isOnline && !activeTrip) || simulatingDrive) return;
+    if (developmentSimulation && DEVELOPMENT_LOCATION_SIMULATION_ENABLED) {
+      const city = cities.find((item) => item.id === driver?.cityId);
+      if (!city) return;
+      const updateSimulatedLocation = () => {
+        pushDriverLocation(city.centerLat, city.centerLng, 0, true, true);
+      };
+      updateSimulatedLocation();
+      const heartbeat = window.setInterval(updateSimulatedLocation, 30_000);
+      return () => window.clearInterval(heartbeat);
+    }
+    if (!navigator.geolocation) {
+      setStatusMsg('Location access is unavailable; your availability will expire until GPS is restored.');
+      return;
+    }
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
         const lat = Math.round(pos.coords.latitude * 100000) / 100000;
         const lng = Math.round(pos.coords.longitude * 100000) / 100000;
-        const heading = pos.coords.heading != null && !Number.isNaN(pos.coords.heading) ? pos.coords.heading : 0;
-        tickCount += 1;
-        pushDriverLocation(lat, lng, heading, tickCount % 4 === 1);
+        const heading =
+          pos.coords.heading != null && Number.isFinite(pos.coords.heading)
+            ? Math.min(359.99, Math.max(0, pos.coords.heading))
+            : 0;
+        const shouldPersist = Date.now() - lastLocationPersistAtRef.current >= 30_000;
+        pushDriverLocation(lat, lng, heading, shouldPersist);
       },
       () => {
-        // Keep existing driver coords if browser geolocation is blocked
+        setStatusMsg('Location permission is unavailable. You may finish an active trip, but availability will expire unless GPS is restored.');
       },
-      { enableHighAccuracy: true, maximumAge: 10000, timeout: 8000 }
+      { enableHighAccuracy: false, maximumAge: 15000, timeout: 12000 }
     );
-    return () => navigator.geolocation.clearWatch(watchId);
-  }, [driver?.isOnline, simulatingDrive, pushDriverLocation]);
+    const heartbeat = window.setInterval(() => {
+      const coords = driverLiveCoordsRef.current;
+      if (coords && document.visibilityState !== 'hidden') {
+        pushDriverLocation(coords.lat, coords.lng, coords.heading, true);
+      }
+    }, 30_000);
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+      window.clearInterval(heartbeat);
+    };
+  }, [
+    driver?.isOnline,
+    driver?.cityId,
+    activeTrip?.id,
+    simulatingDrive,
+    developmentSimulation,
+    cities,
+    pushDriverLocation,
+  ]);
 
   // Live Drive Route Runner (moves driver smoothly along active trip route so live tracking works on any device)
   useEffect(() => {
     if (!simulatingDrive || !activeTrip || !driver) return;
 
     const timer = setInterval(() => {
-      setDriverLiveCoords((curr) => {
-        const startLat = curr?.lat ?? driver.currentLat;
-        const startLng = curr?.lng ?? driver.currentLng;
-        const targetLat =
-          activeTrip.status === 'in_progress' ? activeTrip.dropoffLat : activeTrip.pickupLat;
-        const targetLng =
-          activeTrip.status === 'in_progress' ? activeTrip.dropoffLng : activeTrip.pickupLng;
-
-        const remaining = haversineKm(startLat, startLng, targetLat, targetLng);
-        if (remaining <= 0.08) {
-          setSimulatingDrive(false);
-          setStatusMsg(
-            activeTrip.status === 'in_progress'
-              ? 'Reached passenger destination! Click "Complete Trip & Settle Fare".'
-              : 'Arrived at passenger pickup! Mark Arrived or Start Trip Navigation.'
-          );
-          return { lat: targetLat, lng: targetLng, heading: curr?.heading ?? 0 };
-        }
-
-        // Advance ~14% of remaining gap per tick (min step ~0.0005 deg)
-        const stepRatio = Math.min(0.22, Math.max(0.08, 0.18 / Math.max(0.4, remaining)));
-        const nextLat = Math.round((startLat + (targetLat - startLat) * stepRatio) * 100000) / 100000;
-        const nextLng = Math.round((startLng + (targetLng - startLng) * stepRatio) * 100000) / 100000;
-        const heading = computeBearingDeg(startLat, startLng, nextLat, nextLng);
-
-        setDriver((prev) =>
-          prev ? { ...prev, currentLat: nextLat, currentLng: nextLng, heading } : prev
+      const currentDriver = driverRef.current;
+      const currentTrip = activeTripRef.current;
+      if (!currentDriver || !currentTrip) return;
+      const currentCoords = driverLiveCoordsRef.current;
+      const startLat = currentCoords?.lat ?? currentDriver.currentLat;
+      const startLng = currentCoords?.lng ?? currentDriver.currentLng;
+      const targetLat =
+        currentTrip.status === 'in_progress' ? currentTrip.dropoffLat : currentTrip.pickupLat;
+      const targetLng =
+        currentTrip.status === 'in_progress' ? currentTrip.dropoffLng : currentTrip.pickupLng;
+      const remaining = haversineKm(startLat, startLng, targetLat, targetLng);
+      if (remaining <= 0.08) {
+        const heading = currentCoords?.heading ?? 0;
+        pushDriverLocation(targetLat, targetLng, heading, true);
+        setSimulatingDrive(false);
+        setStatusMsg(
+          currentTrip.status === 'in_progress'
+            ? 'Reached passenger destination! Click "Complete Trip & Settle Fare".'
+            : 'Arrived at passenger pickup! Mark Arrived or Start Trip Navigation.'
         );
-        if (sendWsEvent) {
-          sendWsEvent('driver:location', {
-            uid: driver.uid,
-            lat: nextLat,
-            lng: nextLng,
-            heading,
-          });
-        }
-        return { lat: nextLat, lng: nextLng, heading };
-      });
+        return;
+      }
+
+      const stepRatio = Math.min(0.22, Math.max(0.08, 0.18 / Math.max(0.4, remaining)));
+      const nextLat = Math.round((startLat + (targetLat - startLat) * stepRatio) * 100000) / 100000;
+      const nextLng = Math.round((startLng + (targetLng - startLng) * stepRatio) * 100000) / 100000;
+      const heading = computeBearingDeg(startLat, startLng, nextLat, nextLng);
+      const shouldPersist = Date.now() - lastLocationPersistAtRef.current >= 5_000;
+      pushDriverLocation(nextLat, nextLng, heading, shouldPersist);
     }, 1500);
 
     return () => clearInterval(timer);
-  }, [simulatingDrive, activeTrip, driver, sendWsEvent]);
+  }, [simulatingDrive, activeTrip?.id, driver?.uid, pushDriverLocation]);
 
   const handleSubmitOnboarding = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -635,23 +684,59 @@ export function DriverView({
     }
   };
 
-  const applyAvailability = async (targetOnline: boolean, lat?: number, lng?: number) => {
+  const applyAvailability = async (targetOnline: boolean) => {
+    if (availabilityBusyRef.current) return;
+    availabilityBusyRef.current = true;
     setAvailabilityBusy(true);
     setStatusMsg(null);
-    // Optimistically reflect click immediately if a driver profile is already loaded
-    setDriver((prev) => (prev ? { ...prev, isOnline: targetOnline } : prev));
-    if (!targetOnline) {
-      setSimulatingDrive(false);
-    }
-
     try {
+      let location: { lat: number; lng: number; heading: number } | null = null;
+      if (targetOnline) {
+        if (developmentSimulation && DEVELOPMENT_LOCATION_SIMULATION_ENABLED) {
+          const city = cities.find((item) => item.id === driver?.cityId);
+          if (!city) {
+            setStatusMsg('Your operating city is unavailable. Update your driver profile before going online.');
+            return;
+          }
+          location = { lat: city.centerLat, lng: city.centerLng, heading: 0 };
+        } else {
+          if (!navigator.geolocation) {
+            setStatusMsg('Location access is required to go online. Use a device with GPS support.');
+            return;
+          }
+          location = await new Promise((resolve, reject) => {
+            navigator.geolocation.getCurrentPosition(
+              (pos) =>
+                resolve({
+                  lat: Math.round(pos.coords.latitude * 100000) / 100000,
+                  lng: Math.round(pos.coords.longitude * 100000) / 100000,
+                  heading:
+                    pos.coords.heading != null && Number.isFinite(pos.coords.heading)
+                      ? Math.min(359.99, Math.max(0, pos.coords.heading))
+                      : 0,
+                }),
+              (error) =>
+                reject(
+                  new Error(
+                    error.code === error.PERMISSION_DENIED
+                      ? 'Location permission is required before you can go online.'
+                      : 'Unable to determine your current location. Check GPS and try again.'
+                  )
+                ),
+              { enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 }
+            );
+          });
+        }
+      } else {
+        setSimulatingDrive(false);
+      }
+
       const res = await authFetch('/api/driver/availability', {
         method: 'PATCH',
         body: JSON.stringify({
           isOnline: targetOnline,
-          ...(lat != null && lng != null ? { lat, lng } : {}),
-          countryCode: driver?.countryCode || formState.countryCode || 'KI',
-          cityId: driver?.cityId || Number(formState.cityId) || 1,
+          ...(location ? { lat: location.lat, lng: location.lng, heading: location.heading } : {}),
+          ...(targetOnline && developmentSimulation ? { developmentSimulation: true } : {}),
         }),
       });
       const data = await res.json();
@@ -667,46 +752,30 @@ export function DriverView({
         };
         driverLiveCoordsRef.current = nextCoords;
         setDriverLiveCoords(nextCoords);
+        driverLiveCoordsRef.current = nextCoords;
+        await refreshProfile();
         setStatusMsg(
           targetOnline
-            ? 'You are now ONLINE and visible to nearby passengers.'
+            ? 'You are now ONLINE and eligible to receive requests from passengers in your operating area.'
             : 'You are now OFFLINE and will not receive new ride requests.'
         );
         onDriverPresenceChange?.();
-
-        // Non-blocking background GPS refinement when switching Online
-        if (targetOnline && navigator.geolocation) {
-          navigator.geolocation.getCurrentPosition(
-            (pos) => {
-              const gpsLat = Math.round(pos.coords.latitude * 100000) / 100000;
-              const gpsLng = Math.round(pos.coords.longitude * 100000) / 100000;
-              const heading =
-                pos.coords.heading != null && !Number.isNaN(pos.coords.heading) ? pos.coords.heading : 0;
-              pushDriverLocation(gpsLat, gpsLng, heading, true);
-            },
-            () => {
-              // Keep existing coordinates silently if GPS is unavailable or declined
-            },
-            { enableHighAccuracy: false, maximumAge: 30000, timeout: 4000 }
-          );
-        }
+        lastLocationPersistAtRef.current = Date.now();
       }
-    } catch {
-      setStatusMsg('Network error updating availability.');
+    } catch (error) {
       await loadWorkspace();
+      setStatusMsg(
+        error instanceof Error ? error.message : 'Network error updating availability.'
+      );
     } finally {
+      availabilityBusyRef.current = false;
       setAvailabilityBusy(false);
     }
   };
 
   const handleSetOnlineOffline = (targetOnline: boolean) => {
-    if (availabilityBusy) return;
-    const coords = driverLiveCoordsRef.current;
-    void applyAvailability(
-      targetOnline,
-      coords?.lat ?? driver?.currentLat,
-      coords?.lng ?? driver?.currentLng
-    );
+    if (availabilityBusyRef.current) return;
+    void applyAvailability(targetOnline);
   };
 
   const handleSnapMyGps = () => {
@@ -718,9 +787,17 @@ export function DriverView({
       (pos) => {
         const lat = Math.round(pos.coords.latitude * 100000) / 100000;
         const lng = Math.round(pos.coords.longitude * 100000) / 100000;
-        pushDriverLocation(lat, lng, pos.coords.heading || 0, true);
+        const heading =
+          pos.coords.heading != null && Number.isFinite(pos.coords.heading)
+            ? Math.min(359.99, Math.max(0, pos.coords.heading))
+            : 0;
+        pushDriverLocation(lat, lng, heading, Boolean(driver?.isOnline || activeTrip));
         loadWorkspace({ lat, lng });
-        setStatusMsg(`Driver GPS updated to ${lat.toFixed(4)}, ${lng.toFixed(4)}.`);
+        setStatusMsg(
+          driver?.isOnline || activeTrip
+            ? `Driver GPS updated to ${lat.toFixed(4)}, ${lng.toFixed(4)}.`
+            : 'Current location preview updated. Go online to share your availability with passengers.'
+        );
       },
       () => {
         setStatusMsg('Location permission declined. Tap anywhere on the map to place your vehicle.');
@@ -1614,40 +1691,70 @@ export function DriverView({
             <span>Update GPS</span>
           </button>
 
-          {/* Dedicated Two-Button Online / Offline Switch */}
-          <div
-            role="group"
-            aria-label="Driver riding availability"
-            className="inline-flex p-1 bg-slate-100 border border-slate-200 rounded-xl gap-1"
-          >
-            <button
-              type="button"
-              disabled={availabilityBusy}
-              aria-pressed={isOnline}
-              onClick={() => handleSetOnlineOffline(true)}
-              className={`min-h-[40px] px-4 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
-                isOnline
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-slate-700 hover:bg-white hover:text-slate-950'
-              }`}
-            >
-              <span className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-200 animate-pulse' : 'bg-emerald-500'}`} />
-              <span>{availabilityBusy && isOnline ? 'Updating...' : 'Online'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={availabilityBusy}
-              aria-pressed={!isOnline}
-              onClick={() => handleSetOnlineOffline(false)}
-              className={`min-h-[40px] px-4 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
-                !isOnline
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'text-slate-700 hover:bg-white hover:text-slate-950'
-              }`}
-            >
-              <span className={`w-2 h-2 rounded-full ${!isOnline ? 'bg-slate-300' : 'bg-slate-400'}`} />
-              <span>{availabilityBusy && !isOnline ? 'Updating...' : 'Offline'}</span>
-            </button>
+          <div className="w-full sm:w-auto flex flex-col gap-2 sm:items-end">
+            <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+              <span
+                className={`w-2.5 h-2.5 rounded-full ${
+                  isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                }`}
+              />
+              <span className={`font-semibold ${isOnline ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-500'}`}>
+                {isOnline ? 'Online' : 'Offline'}
+              </span>
+              <span>
+                {isOnline && !activeTrip
+                  ? 'You can receive ride requests in your operating area.'
+                  : activeTrip
+                    ? 'New assignments are paused while you finish your active trip.'
+                    : 'You will not receive new ride requests.'}
+              </span>
+            </div>
+            <div className="flex flex-col sm:items-end gap-2">
+              {DEVELOPMENT_LOCATION_SIMULATION_ENABLED && (
+                <label className="inline-flex min-h-9 items-center gap-2 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                  <input
+                    type="checkbox"
+                    checked={developmentSimulation}
+                    onChange={(event) => setDevelopmentSimulation(event.target.checked)}
+                    disabled={availabilityBusy || isOnline}
+                    className="accent-amber-600"
+                  />
+                  Development-only location simulation
+                </label>
+              )}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isOnline}
+                aria-label={isOnline ? 'Go offline' : 'Go online'}
+                disabled={availabilityBusy}
+                onClick={() => handleSetOnlineOffline(!isOnline)}
+                className={`min-h-[48px] w-full sm:w-auto px-6 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-3 shadow-sm transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                  isOnline
+                    ? 'bg-slate-700 hover:bg-slate-800 text-white dark:bg-slate-600 dark:hover:bg-slate-500'
+                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                }`}
+              >
+                <span
+                  className={`relative w-10 h-6 rounded-full transition-colors ${
+                    isOnline ? 'bg-slate-500' : 'bg-emerald-800'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-transform ${
+                      isOnline ? 'translate-x-5' : 'translate-x-1'
+                    }`}
+                  />
+                </span>
+                <span>
+                  {availabilityBusy
+                    ? 'Updating availability…'
+                    : isOnline
+                      ? 'Go Offline'
+                      : 'Go Online'}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

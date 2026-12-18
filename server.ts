@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { WebSocketServer, WebSocket } from 'ws';
-import { and, desc, eq, gte, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, ilike, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
@@ -68,6 +68,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const SERVER_STARTED_AT = Date.now();
+const DRIVER_LOCATION_TIMEOUT_MS = 90_000;
 const serverMetrics = {
   totalApiRequests: 0,
   totalApiErrors: 0,
@@ -154,7 +155,9 @@ interface WsClient {
   isAuthenticated: boolean;
   uid?: string;
   role?: string;
-  isApprovedDriver?: boolean;
+  isAvailableDriver?: boolean;
+  lastLocationHeartbeatAt?: number;
+  cityId?: number;
   countryCode?: string;
 }
 
@@ -164,12 +167,35 @@ function isAdminWsClient(c: WsClient): boolean {
   return c.isAuthenticated && (c.role === 'owner' || c.role === 'admin');
 }
 
-function syncDriverWsApproval(uid: string, isApproved: boolean) {
+function syncDriverWsAvailability(uid: string, isAvailable: boolean, cityId?: number) {
   for (const client of wsClients) {
     if (client.isAuthenticated && client.uid === uid) {
-      client.isApprovedDriver = isApproved;
+      client.isAvailableDriver = isAvailable;
+      client.lastLocationHeartbeatAt = isAvailable ? Date.now() : undefined;
+      client.cityId = cityId;
     }
   }
+}
+
+async function expireStaleDrivers() {
+  const staleBefore = new Date(Date.now() - DRIVER_LOCATION_TIMEOUT_MS);
+  const staleDrivers = await db
+    .update(drivers)
+    .set({ isOnline: false, updatedAt: new Date() })
+    .where(
+      and(
+        eq(drivers.isOnline, true),
+        or(isNull(drivers.lastLocationAt), lt(drivers.lastLocationAt, staleBefore))
+      )
+    )
+    .returning({ uid: drivers.uid });
+
+  if (staleDrivers.length === 0) return;
+  for (const driver of staleDrivers) {
+    syncDriverWsAvailability(driver.uid, false);
+    broadcastEvent('driver:location', { uid: driver.uid, isOnline: false }, (client) => client.isAuthenticated);
+  }
+  broadcastEvent('catalog:updated', { reason: 'stale_driver_expired' });
 }
 
 function broadcastEvent(event: string, payload: unknown, filter?: (c: WsClient) => boolean) {
@@ -187,7 +213,11 @@ function broadcastToParticipants(
   event: string,
   payload: unknown,
   participantUids: Array<string | null | undefined>,
-  options: { includeApprovedDrivers?: boolean; includeAdmins?: boolean } = {}
+  options: {
+    includeAvailableDrivers?: boolean;
+    rideCityId?: number;
+    includeAdmins?: boolean;
+  } = {}
 ) {
   const allowed = new Set(participantUids.filter((u): u is string => Boolean(u)));
   const includeAdmins = options.includeAdmins ?? true;
@@ -195,7 +225,15 @@ function broadcastToParticipants(
     if (!c.isAuthenticated || !c.uid) return false;
     if (allowed.has(c.uid)) return true;
     if (includeAdmins && isAdminWsClient(c)) return true;
-    if (options.includeApprovedDrivers && c.isApprovedDriver) return true;
+    if (
+      options.includeAvailableDrivers &&
+      c.isAvailableDriver &&
+      c.lastLocationHeartbeatAt != null &&
+      Date.now() - c.lastLocationHeartbeatAt < DRIVER_LOCATION_TIMEOUT_MS &&
+      (options.rideCityId == null || c.cityId === options.rideCityId)
+    ) {
+      return true;
+    }
     return false;
   });
 }
@@ -248,6 +286,40 @@ async function resolveKiribatiCity(requestedCityId?: unknown) {
     if (exact) return exact;
   }
   return kiCities[0] || null;
+}
+
+function isLocationFresh(lastLocationAt: Date | null | undefined, now = Date.now()): boolean {
+  return Boolean(
+    lastLocationAt &&
+      Number.isFinite(lastLocationAt.getTime()) &&
+      now - lastLocationAt.getTime() < DRIVER_LOCATION_TIMEOUT_MS
+  );
+}
+
+function isInsideOperatingCity(lat: number, lng: number, city: typeof cities.$inferSelect): boolean {
+  const polygon = city.geofencePolygon;
+  if (polygon.length >= 3) {
+    let inside = false;
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+      const current = polygon[i];
+      const previous = polygon[j];
+      const crossesLatitude = (current.lat > lat) !== (previous.lat > lat);
+      const crossingLng =
+        ((previous.lng - current.lng) * (lat - current.lat)) /
+          (previous.lat - current.lat || Number.EPSILON) +
+        current.lng;
+      if (crossesLatitude && lng < crossingLng) inside = !inside;
+    }
+    return inside;
+  }
+  return haversineKm(lat, lng, city.centerLat, city.centerLng) <= city.radiusKm;
+}
+
+function isDevelopmentLocationSimulationEnabled(): boolean {
+  return (
+    process.env.NODE_ENV !== 'production' &&
+    process.env.ENABLE_DRIVER_LOCATION_SIMULATION === 'true'
+  );
 }
 
 // Helper: Resolve best matching commission rule for country/city/vehicle/serviceType
@@ -749,12 +821,21 @@ app.get('/api/public/driver-vehicle-photo/:driverId', async (req, res) => {
       return res.status(400).send('Invalid driver vehicle id');
     }
     const driverRows = await db
-      .select({ id: drivers.id, uid: drivers.uid, verificationStatus: drivers.verificationStatus })
+      .select({
+        id: drivers.id,
+        uid: drivers.uid,
+        verificationStatus: drivers.verificationStatus,
+        backgroundCheckStatus: drivers.backgroundCheckStatus,
+      })
       .from(drivers)
       .where(eq(drivers.id, driverId))
       .limit(1);
     const driver = driverRows[0];
-    if (!driver || driver.verificationStatus === 'rejected' || driver.verificationStatus === 'suspended') {
+    if (
+      !driver ||
+      driver.verificationStatus !== 'approved' ||
+      driver.backgroundCheckStatus !== 'passed'
+    ) {
       return res.status(404).send('Vehicle photo not found');
     }
 
@@ -779,7 +860,10 @@ app.get('/api/public/driver-vehicle-photo/:driverId', async (req, res) => {
 
     const allowedImageMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
     const imageDocs = docs.filter(
-      (d) => allowedImageMimes.has(d.mimeType.trim().toLowerCase()) && d.dataUrl.includes(';base64,')
+      (d) =>
+        d.status === 'verified' &&
+        allowedImageMimes.has(d.mimeType.trim().toLowerCase()) &&
+        d.dataUrl.includes(';base64,')
     );
     const best = selectBestVehicleDoc(imageDocs);
     if (!best) {
@@ -803,34 +887,79 @@ app.get('/api/public/driver-vehicle-photo/:driverId', async (req, res) => {
 app.get('/api/public/catalog', async (_req, res) => {
   try {
     await ensureSeeded();
-    const [countryList, cityList, categoryList, driverList, vehicleDocList, promoList, ruleList] =
+    const [countryList, cityList, categoryList, promoList, ruleList] =
       await Promise.all([
         db.select().from(countries).orderBy(countries.region, countries.name),
         db.select().from(cities).orderBy(cities.name),
         db.select().from(vehicleCategories).orderBy(vehicleCategories.baseFareUsd),
-        db
-          .select({
-            id: drivers.id,
-            uid: drivers.uid,
-            fullName: drivers.fullName,
-            countryCode: drivers.countryCode,
-            cityId: drivers.cityId,
-            vehicleCategorySlug: drivers.vehicleCategorySlug,
-            vehicleMake: drivers.vehicleMake,
-            vehicleModel: drivers.vehicleModel,
-            vehicleYear: drivers.vehicleYear,
-            plateNumber: drivers.plateNumber,
-            isOnline: drivers.isOnline,
-            currentLat: drivers.currentLat,
-            currentLng: drivers.currentLng,
-            heading: drivers.heading,
-            rating: drivers.rating,
-            totalTrips: drivers.totalTrips,
-            avatarUrl: drivers.avatarUrl,
-            verificationStatus: drivers.verificationStatus,
-          })
-          .from(drivers),
-        db
+        db.select().from(promoCampaigns).where(eq(promoCampaigns.isActive, true)),
+        db.select().from(commissionRules).where(eq(commissionRules.isActive, true)),
+      ]);
+
+    const activeCountries = countryList.filter((c) => c.isActive && c.code === 'KI');
+    const activeCountryCodes = new Set(activeCountries.map((c) => c.code));
+
+    res.json({
+      countries: activeCountries,
+      cities: cityList.filter((c) => activeCountryCodes.has(c.countryCode)),
+      vehicleCategories: categoryList,
+      driverVehicles: [],
+      onlineDrivers: [],
+      promos: promoList.filter((p) => !p.countryCode || activeCountryCodes.has(p.countryCode)),
+      commissionRules: ruleList.filter((r) => !r.countryCode || activeCountryCodes.has(r.countryCode)),
+    });
+  } catch (error) {
+    console.error('Failed to load catalog:', error);
+    res.status(500).json({ error: 'Unable to load regional catalog. Please try again.' });
+  }
+});
+
+app.get('/api/passenger/available-drivers', requireAuth, async (_req: AuthRequest, res) => {
+  try {
+    await expireStaleDrivers();
+    const [activeCities, eligibleDrivers, activeRideRows] = await Promise.all([
+      db.select().from(cities).where(and(eq(cities.countryCode, 'KI'), eq(cities.isActive, true))),
+      db
+        .select()
+        .from(drivers)
+        .where(
+          and(
+            eq(drivers.countryCode, 'KI'),
+            eq(drivers.isOnline, true),
+            eq(drivers.verificationStatus, 'approved'),
+            eq(drivers.backgroundCheckStatus, 'passed')
+          )
+        ),
+      db
+        .select({ driverUid: rides.driverUid })
+        .from(rides)
+        .where(inArray(rides.status, ['accepted', 'arriving', 'in_progress'])),
+    ]);
+    const busyDriverUids = new Set(
+      activeRideRows.map((ride) => ride.driverUid).filter((uid): uid is string => Boolean(uid))
+    );
+
+    const eligible = await Promise.all(
+      eligibleDrivers.map(async (driver) => {
+        const city = activeCities.find((item) => item.id === driver.cityId);
+        if (
+         busyDriverUids.has(driver.uid) ||
+          !isLocationFresh(driver.lastLocationAt) ||
+          !city ||
+          !isInsideOperatingCity(driver.currentLat, driver.currentLng, city)
+        ) {
+          return null;
+        }
+        const compliance = await evaluateDriverCompliance(driver.uid);
+        return compliance.compliance.isReadyToDrive ? driver : null;
+      })
+    );
+    const availableDrivers = eligible.filter(
+      (driver): driver is NonNullable<typeof driver> => driver !== null
+    );
+    const availableUids = availableDrivers.map((driver) => driver.uid);
+    const vehicleDocs = availableUids.length
+      ? await db
           .select({
             id: driverDocuments.id,
             driverId: driverDocuments.driverId,
@@ -842,88 +971,82 @@ app.get('/api/public/catalog', async (_req, res) => {
             status: driverDocuments.status,
           })
           .from(driverDocuments)
-          .where(inArray(driverDocuments.docType, [...PUBLIC_VEHICLE_DOC_TYPES]))
-          .orderBy(desc(driverDocuments.uploadedAt)),
-        db.select().from(promoCampaigns).where(eq(promoCampaigns.isActive, true)),
-        db.select().from(commissionRules).where(eq(commissionRules.isActive, true)),
-      ]);
-
-    const activeCountries = countryList.filter((c) => c.isActive && c.code === 'KI');
-    const activeCountryCodes = new Set(activeCountries.map((c) => c.code));
-    const categoryCapacityBySlug = new Map(categoryList.map((c) => [c.slug, c.capacity]));
-
-    // Group submitted vehicle documents by driver
-    const docsByDriverUid = new Map<string, typeof vehicleDocList>();
-    for (const doc of vehicleDocList) {
-      const existing = docsByDriverUid.get(doc.driverUid) || [];
-      existing.push(doc);
-      docsByDriverUid.set(doc.driverUid, existing);
+          .where(
+            and(
+              inArray(driverDocuments.driverUid, availableUids),
+              inArray(driverDocuments.docType, [...PUBLIC_VEHICLE_DOC_TYPES]),
+              eq(driverDocuments.status, 'verified')
+            )
+          )
+          .orderBy(desc(driverDocuments.uploadedAt))
+      : [];
+    const docsByDriverUid = new Map<string, typeof vehicleDocs>();
+    for (const doc of vehicleDocs) {
+      const current = docsByDriverUid.get(doc.driverUid) || [];
+      current.push(doc);
+      docsByDriverUid.set(doc.driverUid, current);
     }
 
-    const activeCountryDrivers = driverList.filter(
-      (d) =>
-        activeCountryCodes.has(d.countryCode) &&
-        d.verificationStatus !== 'rejected' &&
-        d.verificationStatus !== 'suspended' &&
-        Boolean(d.vehicleMake && d.vehicleModel)
-    );
+    const capacities = await db.select({ slug: vehicleCategories.slug, capacity: vehicleCategories.capacity }).from(vehicleCategories);
+    const capacityBySlug = new Map(capacities.map((category) => [category.slug, category.capacity]));
+    const onlineDrivers = availableDrivers.map((driver) => ({
+      id: driver.id,
+      uid: driver.uid,
+      fullName: driver.fullName,
+      countryCode: driver.countryCode,
+      cityId: driver.cityId,
+      vehicleCategorySlug: driver.vehicleCategorySlug,
+      vehicleMake: driver.vehicleMake,
+      vehicleModel: driver.vehicleModel,
+      vehicleYear: driver.vehicleYear,
+      plateNumber: driver.plateNumber,
+      isOnline: true,
+      currentLat: driver.currentLat,
+      currentLng: driver.currentLng,
+      heading: driver.heading,
+      rating: driver.rating,
+      totalTrips: driver.totalTrips,
+      avatarUrl: driver.avatarUrl,
+      lastLocationAt: driver.lastLocationAt,
+    }));
+    const driverVehicles = availableDrivers
+      .map((driver) => {
+        const bestDoc = selectBestVehicleDoc(docsByDriverUid.get(driver.uid) || []);
+        const hasImageDoc = Boolean(bestDoc && bestDoc.mimeType.startsWith('image/'));
+        return {
+          driverId: driver.id,
+          driverUid: driver.uid,
+          driverName: driver.fullName,
+          driverRating: driver.rating,
+          totalTrips: driver.totalTrips,
+          isOnline: true,
+          countryCode: driver.countryCode,
+          cityId: driver.cityId,
+          vehicleCategorySlug: driver.vehicleCategorySlug || 'economy',
+          vehicleMake: driver.vehicleMake,
+          vehicleModel: driver.vehicleModel,
+          vehicleYear: driver.vehicleYear,
+          plateNumber: driver.plateNumber,
+          capacity: capacityBySlug.get(driver.vehicleCategorySlug) ?? 4,
+          imageUrl: hasImageDoc && bestDoc ? `/api/public/driver-vehicle-photo/${driver.id}?v=${bestDoc.id}` : null,
+          documentType: bestDoc?.docType ?? null,
+          documentTitle: bestDoc?.docTitle ?? null,
+          documentFileName: bestDoc?.fileName ?? null,
+          documentStatus: bestDoc?.status ?? null,
+          hasVehicleDocument: Boolean(bestDoc),
+        };
+      })
+      .sort((a, b) => b.driverRating - a.driverRating);
 
-    const allDriverVehicles = activeCountryDrivers.map((d) => {
-      const matchingDocs = docsByDriverUid.get(d.uid) || [];
-      const bestDoc = selectBestVehicleDoc(matchingDocs);
-      const hasImageDoc = Boolean(bestDoc && bestDoc.mimeType.startsWith('image/'));
-      return {
-        driverId: d.id,
-        driverUid: d.uid,
-        driverName: d.fullName,
-        driverRating: d.rating,
-        totalTrips: d.totalTrips,
-        isOnline: d.isOnline,
-        countryCode: d.countryCode,
-        cityId: d.cityId,
-        vehicleCategorySlug: d.vehicleCategorySlug || 'economy',
-        vehicleMake: d.vehicleMake,
-        vehicleModel: d.vehicleModel,
-        vehicleYear: d.vehicleYear,
-        plateNumber: d.plateNumber,
-        capacity: categoryCapacityBySlug.get(d.vehicleCategorySlug) ?? 4,
-        imageUrl: hasImageDoc && bestDoc ? `/api/public/driver-vehicle-photo/${d.id}?v=${bestDoc.id}` : null,
-        documentType: bestDoc?.docType ?? null,
-        documentTitle: bestDoc?.docTitle ?? null,
-        documentFileName: bestDoc?.fileName ?? null,
-        documentStatus: bestDoc?.status ?? null,
-        hasVehicleDocument: Boolean(bestDoc),
-      };
-    });
-
-    // If drivers have provided vehicle documents, prioritize and list those documented driver vehicles;
-    // otherwise list the submitted driver vehicles so Choose Ride Tier always reflects real driver submissions.
-    const documentedVehicles = allDriverVehicles.filter((v) => v.hasVehicleDocument);
-    const driverVehicles = (documentedVehicles.length > 0 ? documentedVehicles : allDriverVehicles).sort(
-      (a, b) => {
-        if (a.hasVehicleDocument !== b.hasVehicleDocument) return a.hasVehicleDocument ? -1 : 1;
-        if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
-        return b.driverRating - a.driverRating;
-      }
-    );
-
+    res.setHeader('Cache-Control', 'no-store, private');
     res.json({
-      countries: activeCountries,
-      cities: cityList.filter((c) => activeCountryCodes.has(c.countryCode)),
-      vehicleCategories: categoryList,
+      count: onlineDrivers.length,
+      onlineDrivers,
       driverVehicles,
-      onlineDrivers: driverList.filter(
-        (d) =>
-          d.verificationStatus === 'approved' &&
-          d.isOnline &&
-          activeCountryCodes.has(d.countryCode)
-      ),
-      promos: promoList.filter((p) => !p.countryCode || activeCountryCodes.has(p.countryCode)),
-      commissionRules: ruleList.filter((r) => !r.countryCode || activeCountryCodes.has(r.countryCode)),
     });
   } catch (error) {
-    console.error('Failed to load catalog:', error);
-    res.status(500).json({ error: 'Unable to load regional catalog. Please try again.' });
+    console.error('Load available drivers failed:', error);
+    res.status(500).json({ error: 'Unable to load current driver availability.' });
   }
 });
 
@@ -2113,9 +2236,17 @@ async function evaluateDriverCompliance(uid: string) {
   const requiredDocTypes = commercialInsuranceRequired
     ? [...REQUIRED_DRIVER_DOC_TYPES]
     : REQUIRED_DRIVER_DOC_TYPES.filter((t) => t !== 'commercial_insurance');
-  const uploadedDocSet = new Set(docs.map((d) => d.docType));
+  const today = new Date().toISOString().slice(0, 10);
+  const currentVerifiedDocs = docs.filter((doc) => {
+    if (doc.status !== 'verified') return false;
+    if (!doc.expiryDate) return true;
+    return /^\d{4}-\d{2}-\d{2}$/.test(doc.expiryDate) && doc.expiryDate >= today;
+  });
+  const uploadedDocSet = new Set(currentVerifiedDocs.map((d) => d.docType));
   const missingDocTypes = requiredDocTypes.filter((t) => !uploadedDocSet.has(t));
   const safetyChecklistDone = Boolean(driver?.safetyChecklistDone);
+  const verificationApproved = driver?.verificationStatus === 'approved';
+  const backgroundCheckPassed = driver?.backgroundCheckStatus === 'passed';
 
   const isBlockedStatus =
     driver?.verificationStatus === 'suspended' || driver?.verificationStatus === 'rejected';
@@ -2125,6 +2256,12 @@ async function evaluateDriverCompliance(uid: string) {
     missingRequirements.push(
       `Your driver account is currently ${driver?.verificationStatus}. Contact Tarawa Ride support.`
     );
+  }
+  if (!verificationApproved) {
+    missingRequirements.push('Administrative driver approval is required before going online.');
+  }
+  if (!backgroundCheckPassed) {
+    missingRequirements.push('The driver background check must be passed before going online.');
   }
   if (!hasProfile) {
     missingRequirements.push(
@@ -2146,15 +2283,39 @@ async function evaluateDriverCompliance(uid: string) {
     compliance: {
       hasProfile,
       commercialInsuranceRequired,
+      verificationApproved,
+      backgroundCheckPassed,
       uploadedDocTypes: Array.from(uploadedDocSet),
       missingDocTypes,
       requiredDocCount: requiredDocTypes.length,
       uploadedDocCount: requiredDocTypes.length - missingDocTypes.length,
       safetyChecklistDone,
-      isReadyToDrive: hasProfile && missingDocTypes.length === 0 && safetyChecklistDone && !isBlockedStatus,
+      isReadyToDrive:
+        hasProfile &&
+        missingDocTypes.length === 0 &&
+        safetyChecklistDone &&
+        verificationApproved &&
+        backgroundCheckPassed &&
+        !isBlockedStatus,
       missingRequirements,
     },
   };
+}
+
+async function forceOfflineIfDriverIneligible(uid: string, reason: string): Promise<void> {
+  const eligibility = await evaluateDriverCompliance(uid);
+  if (eligibility.compliance.isReadyToDrive) return;
+
+  const [offlineDriver] = await db
+    .update(drivers)
+    .set({ isOnline: false, updatedAt: new Date() })
+    .where(and(eq(drivers.uid, uid), eq(drivers.isOnline, true)))
+    .returning({ uid: drivers.uid });
+  if (!offlineDriver) return;
+
+  syncDriverWsAvailability(uid, false);
+  broadcastEvent('driver:location', { uid, isOnline: false }, (client) => client.isAuthenticated);
+  broadcastEvent('catalog:updated', { reason });
 }
 
 const handlePassengerReadiness = async (req: AuthRequest, res: express.Response) => {
@@ -2867,7 +3028,8 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
     };
 
     broadcastToParticipants('ride:created', redactRidePinForDriver(ride), [ride.passengerUid], {
-      includeApprovedDrivers: true,
+      includeAvailableDrivers: true,
+      rideCityId: ride.cityId,
       includeAdmins: true,
     });
     res.status(201).json({ ride, paymentReceipt });
@@ -3148,7 +3310,11 @@ app.post('/api/rides/:id/cancel', requireAuth, async (req: AuthRequest, res) => 
       'ride:updated',
       redactRidePinForDriver(cancelResult.cancelledRide),
       [ride.passengerUid, ride.driverUid],
-      { includeApprovedDrivers: ride.status === 'requested', includeAdmins: true }
+      {
+        includeAvailableDrivers: ride.status === 'requested',
+        rideCityId: ride.cityId,
+        includeAdmins: true,
+      }
     );
     res.json({ ride: cancelResult.cancelledRide, refund: refundSummary });
   } catch (error) {
@@ -3279,17 +3445,20 @@ app.post('/api/safety/incidents', requireAuth, async (req: AuthRequest, res) => 
 
 app.get('/api/driver/workspace', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const [driverRows, openRequestsRaw, myTripsRaw, myPayouts, myDocuments, activeCountryRows] = await Promise.all([
+    await expireStaleDrivers();
+    const [driverRows, openRequestsRaw, myTripsRaw, myPayouts, myDocuments, activeCountryRows, activeCityRows] = await Promise.all([
       db.select().from(drivers).where(eq(drivers.uid, req.dbUser!.uid)).limit(1),
       db.select().from(rides).where(eq(rides.status, 'requested')).orderBy(desc(rides.createdAt)).limit(30),
       db.select().from(rides).where(eq(rides.driverUid, req.dbUser!.uid)).orderBy(desc(rides.createdAt)).limit(25),
       db.select().from(payoutRequests).where(eq(payoutRequests.driverUid, req.dbUser!.uid)).orderBy(desc(payoutRequests.requestedAt)).limit(15),
       db.select().from(driverDocuments).where(eq(driverDocuments.driverUid, req.dbUser!.uid)).orderBy(desc(driverDocuments.uploadedAt)),
       db.select().from(countries).where(eq(countries.isActive, true)),
+      db.select().from(cities).where(and(eq(cities.countryCode, 'KI'), eq(cities.isActive, true))),
     ]);
 
     const activeCountryCodes = new Set(activeCountryRows.map((c) => c.code));
     const driver = driverRows[0] || null;
+    const driverCity = driver ? activeCityRows.find((city) => city.id === driver.cityId) : null;
     const driverCompliance = await evaluateDriverCompliance(req.dbUser!.uid);
     const isAdminOrOwner =
       req.dbUser!.role === 'admin' ||
@@ -3299,17 +3468,26 @@ app.get('/api/driver/workspace', requireAuth, async (req: AuthRequest, res) => {
       isAdminOrOwner ||
       Boolean(
         driver &&
-          driverCompliance.compliance.isReadyToDrive &&
-          driver.verificationStatus !== 'suspended' &&
-          driver.verificationStatus !== 'rejected'
+          driver.isOnline &&
+          isLocationFresh(driver.lastLocationAt) &&
+          driverCity &&
+          isInsideOperatingCity(driver.currentLat, driver.currentLng, driverCity) &&
+          !myTripsRaw.some((ride) => ['accepted', 'arriving', 'in_progress'].includes(ride.status)) &&
+          driver.verificationStatus === 'approved' &&
+          driver.backgroundCheckStatus === 'passed' &&
+          driverCompliance.compliance.isReadyToDrive
       );
 
-    const qLat = req.query.lat != null ? Number(req.query.lat) : driver?.currentLat ?? null;
-    const qLng = req.query.lng != null ? Number(req.query.lng) : driver?.currentLng ?? null;
+    const qLat = driver?.currentLat ?? null;
+    const qLng = driver?.currentLng ?? null;
 
     const openRequests = canViewOpenRequests
       ? openRequestsRaw
-          .filter((r) => activeCountryCodes.has(r.countryCode))
+          .filter(
+            (r) =>
+              activeCountryCodes.has(r.countryCode) &&
+              (isAdminOrOwner || (driver && r.cityId === driver.cityId))
+          )
           .map((r) => {
             const dist =
               qLat != null && qLng != null && !Number.isNaN(qLat) && !Number.isNaN(qLng)
@@ -3413,10 +3591,6 @@ app.post('/api/driver/register', requireAuth, async (req: AuthRequest, res) => {
       });
     }
 
-    const isOwner =
-      req.dbUser!.role === 'owner' ||
-      (req.user?.email || '').toLowerCase() === OWNER_EMAIL.toLowerCase();
-
     const city = await resolveKiribatiCity(cityId);
     const resolvedCityId = city?.id ?? 0;
 
@@ -3436,14 +3610,16 @@ app.post('/api/driver/register', requireAuth, async (req: AuthRequest, res) => {
           plateNumber: plateCheck.formatted,
           licenseNumber: licenseCheck.formatted,
           insurancePolicy: cleanInsurancePolicy,
-          verificationStatus: isOwner ? 'approved' : 'under_review',
-          backgroundCheckStatus: isOwner ? 'passed' : existing[0].backgroundCheckStatus,
+          verificationStatus: 'under_review',
+          backgroundCheckStatus: 'pending',
+          isOnline: false,
+          lastLocationAt: null,
           ...(lat != null && lng != null ? { currentLat: Number(lat), currentLng: Number(lng) } : {}),
           updatedAt: new Date(),
         })
         .where(eq(drivers.uid, req.dbUser!.uid))
         .returning();
-      syncDriverWsApproval(req.dbUser!.uid, updated[0]?.verificationStatus === 'approved');
+      syncDriverWsAvailability(req.dbUser!.uid, false);
       broadcastEvent('catalog:updated', { reason: 'driver_vehicle_updated' });
       return res.json({ driver: updated[0] });
     }
@@ -3465,8 +3641,8 @@ app.post('/api/driver/register', requireAuth, async (req: AuthRequest, res) => {
         plateNumber: plateCheck.formatted,
         licenseNumber: licenseCheck.formatted,
         insurancePolicy: cleanInsurancePolicy,
-        verificationStatus: isOwner ? 'approved' : 'under_review',
-        backgroundCheckStatus: isOwner ? 'passed' : 'pending',
+        verificationStatus: 'under_review',
+        backgroundCheckStatus: 'pending',
         isOnline: false,
         currentLat: lat != null ? Number(lat) : city?.centerLat ?? 1.3291,
         currentLng: lng != null ? Number(lng) : city?.centerLng ?? 172.979,
@@ -3474,7 +3650,7 @@ app.post('/api/driver/register', requireAuth, async (req: AuthRequest, res) => {
       })
       .returning();
 
-    syncDriverWsApproval(req.dbUser!.uid, inserted[0]?.verificationStatus === 'approved');
+    syncDriverWsAvailability(req.dbUser!.uid, false);
     broadcastEvent('catalog:updated', { reason: 'driver_vehicle_registered' });
     res.status(201).json({ driver: inserted[0] });
   } catch (error) {
@@ -3485,81 +3661,203 @@ app.post('/api/driver/register', requireAuth, async (req: AuthRequest, res) => {
 
 app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const { isOnline, lat, lng, heading } = req.body;
-    const targetOnline = Boolean(isOnline);
+    const body: unknown = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return res.status(400).json({ error: 'Provide a valid availability state.' });
+    }
+    const fields = Object.entries(body);
+    const allowedFields = new Set(['isOnline', 'lat', 'lng', 'heading', 'developmentSimulation']);
+    if (
+      fields.some(([key]) => !allowedFields.has(key)) ||
+      typeof (body as { isOnline?: unknown }).isOnline !== 'boolean'
+    ) {
+      return res.status(400).json({ error: 'Availability accepts only a boolean isOnline value and location coordinates.' });
+    }
+    const payload = body as {
+      isOnline: boolean;
+      lat?: unknown;
+      lng?: unknown;
+      heading?: unknown;
+      developmentSimulation?: unknown;
+    };
+    const targetOnline = payload.isOnline;
 
     const driverCheck = await evaluateDriverCompliance(req.dbUser!.uid);
-    const driver = driverCheck.driver;
-
     const reqDocCount = driverCheck.compliance.requiredDocCount;
-    if (!driver) {
+    if (!driverCheck.driver) {
       return res.status(403).json({
-        error: `Driver profile, vehicle registration, and all ${reqDocCount} required documents must be completed before going online.`,
+        error: `A driver profile, vehicle registration, and all ${reqDocCount} required documents are needed before going online.`,
         compliance: driverCheck.compliance,
       });
     }
 
-    if (driver.verificationStatus === 'suspended' || driver.verificationStatus === 'rejected') {
+    if (targetOnline && payload.developmentSimulation === true && !isDevelopmentLocationSimulationEnabled()) {
       return res.status(403).json({
-        error: `Your driver account is currently ${driver.verificationStatus} and cannot go online. Contact Tarawa Ride support.`,
-        compliance: driverCheck.compliance,
+        error: 'Development location simulation is disabled on this server.',
       });
     }
 
-    // STRICT SERVER-SIDE DRIVER DOCUMENT & SAFETY GATE
-    if (targetOnline && !driverCheck.compliance.isReadyToDrive) {
-      return res.status(403).json({
-        error: `You cannot go online or drive until your vehicle details, all ${reqDocCount} required legal/safety documents, and the Driver Safety Checklist are completed.`,
+    if (targetOnline) {
+      if (!driverCheck.compliance.isReadyToDrive) {
+        return res.status(403).json({
+          error: `Online access requires admin approval, a passed background check, all ${reqDocCount} verified legal/safety documents, and the safety checklist.`,
+          compliance: driverCheck.compliance,
+        });
+      }
+      if (payload.developmentSimulation !== true) {
+        if (
+          typeof payload.lat !== 'number' ||
+          typeof payload.lng !== 'number' ||
+          !Number.isFinite(payload.lat) ||
+          !Number.isFinite(payload.lng) ||
+          payload.lat < -90 ||
+          payload.lat > 90 ||
+          payload.lng < -180 ||
+          payload.lng > 180
+        ) {
+          return res.status(400).json({ error: 'Allow location access and provide valid GPS coordinates to go online.' });
+        }
+      }
+    }
+
+    if (
+      payload.heading !== undefined &&
+      (typeof payload.heading !== 'number' ||
+        !Number.isFinite(payload.heading) ||
+        payload.heading < 0 ||
+        payload.heading >= 360)
+    ) {
+      return res.status(400).json({ error: 'Heading must be a number from 0 to less than 360 degrees.' });
+    }
+
+    const availabilityResult = await db.transaction(async (tx) => {
+      const [lockedDriver] = await tx
+        .select()
+        .from(drivers)
+        .where(eq(drivers.uid, req.dbUser!.uid))
+        .for('update')
+        .limit(1);
+      if (!lockedDriver) {
+        return { error: 'Driver profile not found.', status: 404 as const };
+      }
+
+      let location: { lat: number; lng: number } | null = null;
+      if (targetOnline) {
+        const [activeRide] = await tx
+          .select({ id: rides.id })
+          .from(rides)
+          .where(
+            and(
+              eq(rides.driverUid, lockedDriver.uid),
+              inArray(rides.status, ['accepted', 'arriving', 'in_progress'])
+            )
+          )
+          .limit(1);
+        if (activeRide) {
+          return {
+            error: 'Finish your active ride before becoming available for new requests.',
+            status: 409 as const,
+          };
+        }
+        if (
+          lockedDriver.verificationStatus !== 'approved' ||
+          lockedDriver.backgroundCheckStatus !== 'passed' ||
+          !driverCheck.compliance.isReadyToDrive
+        ) {
+          return {
+            error: 'You must be approved and fully verified before going online.',
+            status: 403 as const,
+          };
+        }
+        const [city] = await tx
+          .select()
+          .from(cities)
+          .where(
+            and(
+              eq(cities.id, lockedDriver.cityId),
+              eq(cities.countryCode, lockedDriver.countryCode),
+              eq(cities.isActive, true)
+            )
+          )
+          .limit(1);
+        if (!city) {
+          return { error: 'Your operating city is not active.', status: 403 as const };
+        }
+        location =
+          payload.developmentSimulation === true
+            ? { lat: city.centerLat, lng: city.centerLng }
+            : { lat: payload.lat as number, lng: payload.lng as number };
+        if (!isInsideOperatingCity(location.lat, location.lng, city)) {
+          return {
+            error: 'Your current location is outside your active Tarawa Ride operating area.',
+            status: 403 as const,
+          };
+        }
+      }
+
+      const [updated] = await tx
+        .update(drivers)
+        .set({
+          isOnline: targetOnline,
+          ...(targetOnline && location
+            ? {
+                currentLat: location.lat,
+                currentLng: location.lng,
+                heading: typeof payload.heading === 'number' ? payload.heading : 0,
+                lastLocationAt: new Date(),
+              }
+            : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(drivers.id, lockedDriver.id))
+        .returning();
+      return updated
+        ? { driver: updated }
+        : { error: 'Unable to update driver availability.', status: 500 as const };
+    });
+
+    if ('error' in availabilityResult) {
+      return res.status(availabilityResult.status || 500).json({
+        error: availabilityResult.error,
         compliance: driverCheck.compliance,
       });
     }
+    const updatedDriver = availabilityResult.driver;
+    if (!updatedDriver) {
+      if (targetOnline) {
+        return res.status(403).json({
+          error: 'You must be approved, fully verified, and inside your active Tarawa Ride operating area to go online.',
+          compliance: driverCheck.compliance,
+        });
+      }
+      return res.status(404).json({ error: 'Driver profile not found.' });
+    }
 
-    const canPilotAutoApprove =
-      targetOnline &&
-      driverCheck.compliance.isReadyToDrive &&
-      driver.verificationStatus !== 'suspended' &&
-      driver.verificationStatus !== 'rejected';
-
-    const updated = await db
-      .update(drivers)
-      .set({
-        isOnline: targetOnline,
-        ...(canPilotAutoApprove
-          ? { verificationStatus: 'approved', backgroundCheckStatus: 'passed' }
-          : {}),
-        ...(lat != null && lng != null && !Number.isNaN(Number(lat)) && !Number.isNaN(Number(lng))
-          ? { currentLat: Number(lat), currentLng: Number(lng) }
-          : {}),
-        ...(heading != null && !Number.isNaN(Number(heading)) ? { heading: Number(heading) } : {}),
-        updatedAt: new Date(),
-      })
-      .where(eq(drivers.id, driver.id))
-      .returning();
-
-    const updatedDriver = updated[0];
-    syncDriverWsApproval(req.dbUser!.uid, updatedDriver.verificationStatus === 'approved');
+    syncDriverWsAvailability(req.dbUser!.uid, updatedDriver.isOnline, updatedDriver.cityId);
     broadcastEvent(
       'driver:location',
-      {
-        uid: updatedDriver.uid,
-        fullName: updatedDriver.fullName,
-        countryCode: updatedDriver.countryCode,
-        cityId: updatedDriver.cityId,
-        vehicleCategorySlug: updatedDriver.vehicleCategorySlug,
-        vehicleMake: updatedDriver.vehicleMake,
-        vehicleModel: updatedDriver.vehicleModel,
-        vehicleYear: updatedDriver.vehicleYear,
-        plateNumber: updatedDriver.plateNumber,
-        rating: updatedDriver.rating,
-        totalTrips: updatedDriver.totalTrips,
-        avatarUrl: updatedDriver.avatarUrl,
-        isOnline: updatedDriver.isOnline,
-        currentLat: updatedDriver.currentLat,
-        currentLng: updatedDriver.currentLng,
-        lat: updatedDriver.currentLat,
-        lng: updatedDriver.currentLng,
-        heading: updatedDriver.heading,
-      },
+      updatedDriver.isOnline
+        ? {
+            uid: updatedDriver.uid,
+            fullName: updatedDriver.fullName,
+            countryCode: updatedDriver.countryCode,
+            cityId: updatedDriver.cityId,
+            vehicleCategorySlug: updatedDriver.vehicleCategorySlug,
+            vehicleMake: updatedDriver.vehicleMake,
+            vehicleModel: updatedDriver.vehicleModel,
+            vehicleYear: updatedDriver.vehicleYear,
+            plateNumber: updatedDriver.plateNumber,
+            rating: updatedDriver.rating,
+            totalTrips: updatedDriver.totalTrips,
+            avatarUrl: updatedDriver.avatarUrl,
+            isOnline: true,
+            currentLat: updatedDriver.currentLat,
+            currentLng: updatedDriver.currentLng,
+            lat: updatedDriver.currentLat,
+            lng: updatedDriver.currentLng,
+            heading: updatedDriver.heading,
+          }
+        : { uid: updatedDriver.uid, isOnline: false },
       (c) => c.isAuthenticated
     );
     broadcastEvent('catalog:updated', { reason: 'driver_availability_changed' });
@@ -3572,51 +3870,172 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
 
 app.post('/api/driver/location', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const numLat = Number(req.body?.lat);
-    const numLng = Number(req.body?.lng);
-    const numHeading = Number.isFinite(Number(req.body?.heading)) ? Number(req.body.heading) : 0;
+    const body: unknown = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return res.status(400).json({ error: 'Provide valid location coordinates.' });
+    }
+    const payload = body as {
+      lat?: unknown;
+      lng?: unknown;
+      heading?: unknown;
+      developmentSimulation?: unknown;
+    };
+    const allowedFields = new Set(['lat', 'lng', 'heading', 'developmentSimulation']);
+    if (Object.keys(body).some((key) => !allowedFields.has(key))) {
+      return res.status(400).json({ error: 'Location updates accept only coordinates and heading.' });
+    }
+    if (payload.developmentSimulation === true && !isDevelopmentLocationSimulationEnabled()) {
+      return res.status(403).json({ error: 'Development location simulation is disabled on this server.' });
+    }
     if (
-      !Number.isFinite(numLat) ||
-      !Number.isFinite(numLng) ||
-      numLat < -90 ||
-      numLat > 90 ||
-      numLng < -180 ||
-      numLng > 180
+      payload.developmentSimulation !== true &&
+      (typeof payload.lat !== 'number' ||
+        typeof payload.lng !== 'number' ||
+        !Number.isFinite(payload.lat) ||
+        !Number.isFinite(payload.lng) ||
+        payload.lat < -90 ||
+        payload.lat > 90 ||
+        payload.lng < -180 ||
+        payload.lng > 180)
     ) {
       return res.status(400).json({ error: 'Valid latitude and longitude coordinates are required.' });
     }
-    const existing = await db.select().from(drivers).where(eq(drivers.uid, req.dbUser!.uid)).limit(1);
-    if (!existing[0]) {
-      return res.status(404).json({ error: 'Driver profile not found.' });
+    const numHeading = payload.heading === undefined ? 0 : payload.heading;
+    if (
+      typeof numHeading !== 'number' ||
+      !Number.isFinite(numHeading) ||
+      numHeading < 0 ||
+      numHeading >= 360
+    ) {
+      return res.status(400).json({ error: 'Heading must be a number from 0 to less than 360 degrees.' });
     }
-    const updated = await db
-      .update(drivers)
-      .set({
-        currentLat: numLat,
-        currentLng: numLng,
-        heading: numHeading,
-        updatedAt: new Date(),
-      })
-      .where(eq(drivers.id, existing[0].id))
-      .returning();
 
-    const updatedDriver = updated[0];
-    broadcastEvent(
-      'driver:location',
-      {
-        uid: updatedDriver.uid,
-        fullName: updatedDriver.fullName,
-        vehicleCategorySlug: updatedDriver.vehicleCategorySlug,
-        isOnline: updatedDriver.isOnline,
-        currentLat: updatedDriver.currentLat,
-        currentLng: updatedDriver.currentLng,
-        lat: updatedDriver.currentLat,
-        lng: updatedDriver.currentLng,
-        heading: updatedDriver.heading,
-      },
-      (c) => c.isAuthenticated
-    );
-    res.json({ driver: updatedDriver });
+    const driverCheck = await evaluateDriverCompliance(req.dbUser!.uid);
+    const canDrive = driverCheck.compliance.isReadyToDrive;
+    const now = new Date();
+    const result = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(drivers)
+        .where(eq(drivers.uid, req.dbUser!.uid))
+        .for('update')
+        .limit(1);
+      if (!existing) return { error: 'Driver profile not found.', status: 404 as const };
+
+      const activeRides = await tx
+        .select({ id: rides.id, passengerUid: rides.passengerUid })
+        .from(rides)
+        .where(
+          and(
+            eq(rides.driverUid, existing.uid),
+            inArray(rides.status, ['accepted', 'arriving', 'in_progress'])
+          )
+        );
+      if (!existing.isOnline && activeRides.length === 0) {
+        return {
+          error: 'Location tracking is available only while online or completing an active ride.',
+          status: 403 as const,
+        };
+      }
+
+      const [city] = await tx
+        .select()
+        .from(cities)
+        .where(
+          and(
+            eq(cities.id, existing.cityId),
+            eq(cities.countryCode, existing.countryCode),
+            eq(cities.isActive, true)
+          )
+        )
+        .limit(1);
+      const location =
+        payload.developmentSimulation === true
+          ? city
+            ? { lat: city.centerLat, lng: city.centerLng }
+            : null
+          : { lat: payload.lat as number, lng: payload.lng as number };
+      if (!location) {
+        return { error: 'Your operating city is not active.', status: 403 as const };
+      }
+
+      const insideArea = Boolean(city && isInsideOperatingCity(location.lat, location.lng, city));
+      const mayRemainOnline =
+        existing.isOnline &&
+        insideArea &&
+        canDrive &&
+        existing.verificationStatus === 'approved' &&
+        existing.backgroundCheckStatus === 'passed';
+      const [updated] = await tx
+        .update(drivers)
+        .set({
+          currentLat: location.lat,
+          currentLng: location.lng,
+          heading: numHeading,
+          isOnline: mayRemainOnline,
+          lastLocationAt: now,
+          updatedAt: now,
+        })
+        .where(eq(drivers.id, existing.id))
+        .returning();
+
+      return {
+        driver: updated,
+        activePassengerUids: activeRides.map((ride) => ride.passengerUid),
+        becameOffline: existing.isOnline && !mayRemainOnline,
+      };
+    });
+
+    if ('error' in result) {
+      return res.status(result.status || 500).json({ error: result.error });
+    }
+    const updatedDriver = result.driver;
+    syncDriverWsAvailability(updatedDriver.uid, updatedDriver.isOnline, updatedDriver.cityId);
+    const locationEvent = {
+      uid: updatedDriver.uid,
+      fullName: updatedDriver.fullName,
+      countryCode: updatedDriver.countryCode,
+      cityId: updatedDriver.cityId,
+      vehicleCategorySlug: updatedDriver.vehicleCategorySlug,
+      vehicleMake: updatedDriver.vehicleMake,
+      vehicleModel: updatedDriver.vehicleModel,
+      vehicleYear: updatedDriver.vehicleYear,
+      plateNumber: updatedDriver.plateNumber,
+      rating: updatedDriver.rating,
+      totalTrips: updatedDriver.totalTrips,
+      avatarUrl: updatedDriver.avatarUrl,
+      isOnline: updatedDriver.isOnline,
+      currentLat: updatedDriver.currentLat,
+      currentLng: updatedDriver.currentLng,
+      lat: updatedDriver.currentLat,
+      lng: updatedDriver.currentLng,
+      heading: updatedDriver.heading,
+    };
+    if (updatedDriver.isOnline) {
+      broadcastEvent('driver:location', locationEvent, (client) => client.isAuthenticated);
+    } else if (result.activePassengerUids.length > 0) {
+      broadcastToParticipants(
+        'driver:location',
+        locationEvent,
+        [updatedDriver.uid, ...result.activePassengerUids],
+        { includeAdmins: true }
+      );
+    } else if (result.becameOffline) {
+      broadcastEvent(
+        'driver:location',
+        { uid: updatedDriver.uid, isOnline: false },
+        (client) => client.isAuthenticated
+      );
+    }
+    if (result.becameOffline) {
+      broadcastEvent('catalog:updated', { reason: 'driver_left_operating_area' });
+    }
+    res.json({
+      driver: updatedDriver,
+      warning: result.becameOffline
+        ? 'You left your approved operating area or no longer meet verification requirements, so you are offline for new ride requests.'
+        : undefined,
+    });
   } catch (error) {
     console.error('Update driver location failed:', error);
     res.status(500).json({ error: 'Unable to update driver location.' });
@@ -3632,34 +4051,79 @@ app.post('/api/driver/rides/:id/accept', requireAuth, async (req: AuthRequest, r
     const driverCheck = await evaluateDriverCompliance(req.dbUser!.uid);
     const driver = driverCheck.driver;
 
-    if (
-      driver &&
-      (driver.verificationStatus === 'suspended' || driver.verificationStatus === 'rejected')
-    ) {
-      return res.status(403).json({
-        error: `Your driver account is currently ${driver.verificationStatus} and cannot accept rides.`,
-        compliance: driverCheck.compliance,
-      });
-    }
-
     if (!driver || !driverCheck.compliance.isReadyToDrive) {
       return res.status(403).json({
-        error: `All required driver details, ${driverCheck.compliance.requiredDocCount} legal/safety documents, and the Driver Safety Checklist must be completed before accepting rides.`,
+        error: 'Driver approval, a passed background check, all verified documents, and safety requirements are required before accepting rides.',
         compliance: driverCheck.compliance,
       });
     }
-
-    const assignedDriverUid = driver?.uid || req.dbUser!.uid;
-    const assignedDriverName = driver?.fullName || req.dbUser!.fullName;
 
     // Atomically claim the ride and settle earnings (digital instant credit or cash commission reconciliation)
     const acceptResult = await db.transaction(async (tx) => {
+      const [lockedDriver] = await tx
+        .select()
+        .from(drivers)
+        .where(eq(drivers.uid, req.dbUser!.uid))
+        .for('update')
+        .limit(1);
+      if (!lockedDriver) {
+        return { error: 'Driver profile not found.', status: 404 as const };
+      }
+      if (
+        !lockedDriver.isOnline ||
+        !isLocationFresh(lockedDriver.lastLocationAt) ||
+        lockedDriver.verificationStatus !== 'approved' ||
+        lockedDriver.backgroundCheckStatus !== 'passed' ||
+        !driverCheck.compliance.isReadyToDrive
+      ) {
+        return {
+          error: 'You must be online, recently located in your approved operating area, and fully verified to accept a new ride.',
+          status: 403 as const,
+        };
+      }
+
+      const activeRides = await tx
+        .select({ id: rides.id })
+        .from(rides)
+        .where(
+          and(
+            eq(rides.driverUid, lockedDriver.uid),
+            inArray(rides.status, ['accepted', 'arriving', 'in_progress'])
+          )
+        );
+      if (activeRides.length > 0) {
+        return { error: 'Complete your active ride before accepting another request.', status: 409 as const };
+      }
+
       const existingRows = await tx
         .select()
         .from(rides)
         .where(and(eq(rides.id, rideId), eq(rides.status, 'requested')))
         .limit(1);
-      if (!existingRows[0]) return null;
+      if (!existingRows[0]) return { error: 'Ride request is no longer available.', status: 409 as const };
+      if (
+        existingRows[0].countryCode !== lockedDriver.countryCode ||
+        existingRows[0].cityId !== lockedDriver.cityId
+      ) {
+        return { error: 'This ride is outside your assigned operating area.', status: 403 as const };
+      }
+      const [operatingCity] = await tx
+        .select()
+        .from(cities)
+        .where(
+          and(
+            eq(cities.id, lockedDriver.cityId),
+            eq(cities.countryCode, lockedDriver.countryCode),
+            eq(cities.isActive, true)
+          )
+        )
+        .limit(1);
+      if (
+        !operatingCity ||
+        !isInsideOperatingCity(lockedDriver.currentLat, lockedDriver.currentLng, operatingCity)
+      ) {
+        return { error: 'Your current location is outside your active operating area.', status: 403 as const };
+      }
 
       const isCashRide = existingRows[0].paymentMethod.toLowerCase().includes('cash');
 
@@ -3667,38 +4131,50 @@ app.post('/api/driver/rides/:id/accept', requireAuth, async (req: AuthRequest, r
         .update(rides)
         .set({
           status: 'accepted',
-          driverUid: assignedDriverUid,
-          driverName: assignedDriverName,
+          driverUid: lockedDriver.uid,
+          driverName: lockedDriver.fullName,
           paymentStatus: isCashRide ? 'pending' : 'captured',
         })
         .where(and(eq(rides.id, rideId), eq(rides.status, 'requested')))
         .returning();
 
       if (!updatedRows[0]) {
-        return null;
+        return { error: 'Ride request is no longer available.', status: 409 as const };
       }
 
       const acceptedRide = updatedRows[0];
+      const [offlineDriver] = await tx
+        .update(drivers)
+        .set({ isOnline: false, updatedAt: new Date() })
+        .where(eq(drivers.id, lockedDriver.id))
+        .returning();
       // Digital rides settle earnings immediately on accept; cash rides settle on dropoff completion
       if (isCashRide) {
         return {
           acceptedRide,
           alreadySettled: false,
           creditedUsd: 0,
-          updatedDriver: driver,
+          updatedDriver: offlineDriver || lockedDriver,
         };
       }
 
-      const settled = await settleRideEarningsTx(tx, acceptedRide, assignedDriverUid, {
+      const settled = await settleRideEarningsTx(tx, acceptedRide, lockedDriver.uid, {
         incrementTrips: false,
       });
 
       return { acceptedRide, ...settled };
     });
 
-    if (!acceptResult) {
-      return res.status(409).json({ error: 'Ride request is no longer available.' });
+    if ('error' in acceptResult) {
+      return res.status(acceptResult.status || 500).json({ error: acceptResult.error });
     }
+    syncDriverWsAvailability(acceptResult.acceptedRide.driverUid!, false);
+    broadcastEvent(
+      'driver:location',
+      { uid: acceptResult.acceptedRide.driverUid, isOnline: false },
+      (client) => client.isAuthenticated
+    );
+    broadcastEvent('catalog:updated', { reason: 'driver_assigned_to_ride' });
 
     const [enriched] = await enrichRidesWithDriver([acceptResult.acceptedRide]);
     const safeForDriver = redactRidePinForDriver(enriched);
@@ -3719,7 +4195,7 @@ app.post('/api/driver/rides/:id/accept', requireAuth, async (req: AuthRequest, r
       'ride:updated',
       safeForDriver,
       [acceptResult.acceptedRide.passengerUid, acceptResult.acceptedRide.driverUid],
-      { includeApprovedDrivers: true, includeAdmins: true }
+      { includeAdmins: true }
     );
     if (!acceptResult.alreadySettled && acceptResult.creditedUsd !== 0 && acceptResult.updatedDriver) {
       broadcastToParticipants(
@@ -4094,9 +4570,17 @@ app.delete('/api/driver/documents/:id', requireAuth, async (req: AuthRequest, re
     if (!Number.isInteger(id) || id <= 0) {
       return res.status(400).json({ error: 'Invalid document ID.' });
     }
-    await db
+    const [deletedDocument] = await db
       .delete(driverDocuments)
-      .where(and(eq(driverDocuments.id, id), eq(driverDocuments.driverUid, req.dbUser!.uid)));
+      .where(and(eq(driverDocuments.id, id), eq(driverDocuments.driverUid, req.dbUser!.uid)))
+      .returning({ driverUid: driverDocuments.driverUid });
+    if (!deletedDocument) {
+      return res.status(404).json({ error: 'Document not found.' });
+    }
+    await forceOfflineIfDriverIneligible(
+      req.dbUser!.uid,
+      'driver_document_removed'
+    );
     broadcastEvent('catalog:updated', { reason: 'driver_vehicle_document_removed' });
     res.json({ ok: true });
   } catch (error) {
@@ -4107,7 +4591,10 @@ app.delete('/api/driver/documents/:id', requireAuth, async (req: AuthRequest, re
 
 app.post('/api/driver/safety-ack', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const { safetyChecklistDone = true } = req.body;
+    const safetyChecklistDone = req.body?.safetyChecklistDone ?? true;
+    if (typeof safetyChecklistDone !== 'boolean') {
+      return res.status(400).json({ error: 'Safety checklist status must be a boolean.' });
+    }
     const existing = await db.select().from(drivers).where(eq(drivers.uid, req.dbUser!.uid)).limit(1);
     if (!existing[0]) {
       return res.status(404).json({ error: 'Complete or save your driver profile first to record safety compliance.' });
@@ -4121,6 +4608,7 @@ app.post('/api/driver/safety-ack', requireAuth, async (req: AuthRequest, res) =>
       })
       .where(eq(drivers.id, existing[0].id))
       .returning();
+    await forceOfflineIfDriverIneligible(req.dbUser!.uid, 'driver_safety_status_changed');
     res.json({ driver: updated[0] });
   } catch (error) {
     console.error('Safety rules acknowledgement failed:', error);
@@ -4274,8 +4762,14 @@ app.patch('/api/admin/drivers/:id/verify', requireAuth, requireAdmin, async (req
     if (backgroundCheckStatus !== undefined && !allowedBg.includes(String(backgroundCheckStatus))) {
       return res.status(400).json({ error: 'Invalid background check status.' });
     }
+    const [existingDriver] = await db.select().from(drivers).where(eq(drivers.id, id)).limit(1);
+    if (!existingDriver) {
+      return res.status(404).json({ error: 'Driver not found.' });
+    }
+    const nextVerificationStatus = String(verificationStatus ?? existingDriver.verificationStatus);
+    const nextBackgroundCheckStatus = String(backgroundCheckStatus ?? existingDriver.backgroundCheckStatus);
     const forceOffline =
-      verificationStatus === 'suspended' || verificationStatus === 'rejected';
+      nextVerificationStatus !== 'approved' || nextBackgroundCheckStatus !== 'passed';
     const updated = await db
       .update(drivers)
       .set({
@@ -4289,15 +4783,15 @@ app.patch('/api/admin/drivers/:id/verify', requireAuth, requireAdmin, async (req
     if (!updated[0]) {
       return res.status(404).json({ error: 'Driver not found.' });
     }
-    syncDriverWsApproval(updated[0].uid, updated[0].verificationStatus === 'approved');
     if (forceOffline) {
+      syncDriverWsAvailability(updated[0].uid, false);
       broadcastEvent(
         'driver:location',
         { uid: updated[0].uid, isOnline: false },
         (c) => c.isAuthenticated
       );
-      broadcastEvent('catalog:updated', { reason: 'driver_status_changed' });
     }
+    broadcastEvent('catalog:updated', { reason: 'driver_status_changed' });
     res.json({ driver: updated[0] });
   } catch (error) {
     console.error('Driver verification update failed:', error);
@@ -4331,6 +4825,14 @@ app.patch('/api/admin/driver-documents/:id', requireAuth, requireAdmin, async (r
     if (!['submitted', 'verified', 'rejected'].includes(String(status))) {
       return res.status(400).json({ error: 'Invalid document status.' });
     }
+    const [existingDocument] = await db
+      .select({ driverUid: driverDocuments.driverUid })
+      .from(driverDocuments)
+      .where(eq(driverDocuments.id, id))
+      .limit(1);
+    if (!existingDocument) {
+      return res.status(404).json({ error: 'Document not found.' });
+    }
     const updated = await db
       .update(driverDocuments)
       .set({ status: String(status) })
@@ -4339,6 +4841,13 @@ app.patch('/api/admin/driver-documents/:id', requireAuth, requireAdmin, async (r
     if (!updated[0]) {
       return res.status(404).json({ error: 'Document not found.' });
     }
+    if (existingDocument.driverUid) {
+      await forceOfflineIfDriverIneligible(
+        existingDocument.driverUid,
+        'driver_document_status_changed'
+      );
+    }
+    broadcastEvent('catalog:updated', { reason: 'driver_document_status_changed' });
     res.json({ document: updated[0] });
   } catch (error) {
     console.error('Driver document status update failed:', error);
@@ -4967,26 +5476,71 @@ async function startServer() {
         client.isAuthenticated = false;
         client.uid = undefined;
         client.role = undefined;
-        client.isApprovedDriver = false;
+        client.isAvailableDriver = false;
+        client.lastLocationHeartbeatAt = undefined;
+        client.cityId = undefined;
         return false;
       }
       const driverRows = await db
-        .select({ id: drivers.id, verificationStatus: drivers.verificationStatus })
+        .select()
         .from(drivers)
         .where(eq(drivers.uid, verified.dbUser.uid))
         .limit(1);
+      const driver = driverRows[0] || null;
 
       client.isAuthenticated = true;
       client.uid = verified.dbUser.uid;
       client.role = verified.dbUser.role;
-      client.isApprovedDriver = Boolean(driverRows[0] && driverRows[0].verificationStatus === 'approved');
+      client.isAvailableDriver = false;
+      client.cityId = driver?.cityId;
+      client.lastLocationHeartbeatAt = undefined;
+      if (
+        driver?.isOnline &&
+        driver.verificationStatus === 'approved' &&
+        driver.backgroundCheckStatus === 'passed' &&
+        isLocationFresh(driver.lastLocationAt)
+      ) {
+        const [city] = await db
+          .select()
+          .from(cities)
+          .where(
+            and(
+              eq(cities.id, driver.cityId),
+              eq(cities.countryCode, driver.countryCode),
+              eq(cities.isActive, true)
+            )
+          )
+          .limit(1);
+        const compliance = await evaluateDriverCompliance(driver.uid);
+        const [activeRide] = await db
+          .select({ id: rides.id })
+          .from(rides)
+          .where(
+            and(
+              eq(rides.driverUid, driver.uid),
+              inArray(rides.status, ['accepted', 'arriving', 'in_progress'])
+            )
+          )
+          .limit(1);
+        client.isAvailableDriver = Boolean(
+          !activeRide &&
+            city &&
+            isInsideOperatingCity(driver.currentLat, driver.currentLng, city) &&
+            compliance.compliance.isReadyToDrive
+        );
+        if (client.isAvailableDriver) {
+          client.lastLocationHeartbeatAt = driver.lastLocationAt?.getTime();
+        }
+      }
       client.countryCode = String(countryCode || verified.dbUser.countryCode || 'KI').slice(0, 8);
       return true;
     } catch {
       client.isAuthenticated = false;
       client.uid = undefined;
       client.role = undefined;
-      client.isApprovedDriver = false;
+      client.isAvailableDriver = false;
+      client.lastLocationHeartbeatAt = undefined;
+      client.cityId = undefined;
       return false;
     }
   }
@@ -5016,53 +5570,6 @@ async function startServer() {
           } else if (client.isAuthenticated && msg.payload?.countryCode) {
             client.countryCode = String(msg.payload.countryCode).slice(0, 8);
           }
-        } else if (msg.event === 'driver:location') {
-          if (!client.isAuthenticated || !client.uid) {
-            return;
-          }
-          const targetUid = client.uid;
-          const numLat = Number(msg.payload?.lat);
-          const numLng = Number(msg.payload?.lng);
-          const numHeading = Number.isFinite(Number(msg.payload?.heading))
-            ? Number(msg.payload.heading)
-            : 0;
-          if (
-            !Number.isFinite(numLat) ||
-            !Number.isFinite(numLng) ||
-            numLat < -90 ||
-            numLat > 90 ||
-            numLng < -180 ||
-            numLng > 180
-          ) {
-            return;
-          }
-          const updatedRows = await db
-            .update(drivers)
-            .set({
-              currentLat: numLat,
-              currentLng: numLng,
-              heading: numHeading,
-              updatedAt: new Date(),
-            })
-            .where(eq(drivers.uid, targetUid))
-            .returning();
-          const d = updatedRows[0];
-          if (!d) return;
-          broadcastEvent(
-            'driver:location',
-            {
-              uid: d.uid,
-              fullName: d.fullName,
-              vehicleCategorySlug: d.vehicleCategorySlug,
-              isOnline: d.isOnline,
-              lat: numLat,
-              lng: numLng,
-              currentLat: numLat,
-              currentLng: numLng,
-              heading: numHeading,
-            },
-            (c) => c.isAuthenticated
-          );
         }
       } catch {
         // Ignore malformed socket frames
@@ -5114,6 +5621,15 @@ async function startServer() {
   const port = Number(process.env.PORT || 3000);
   server.listen(port, '0.0.0.0', () => {
     console.log(`Tarawa Ride server listening on port ${port}`);
+    const staleDriverTimer = setInterval(() => {
+      void expireStaleDrivers().catch((error) => {
+        console.error('Failed to expire stale driver availability:', error);
+      });
+    }, 30_000);
+    staleDriverTimer.unref();
+    void expireStaleDrivers().catch((error) => {
+      console.error('Failed to expire stale driver availability:', error);
+    });
     // Proactively wake Cloud SQL and verify regional configuration on startup
     void ensureSeeded()
       .then(() => {
