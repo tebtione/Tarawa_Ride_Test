@@ -1853,22 +1853,22 @@ export function DriverView({
                 aria-checked={displayOnline}
                 aria-label={
                   availabilityConfirmed
-                    ? isOnline
-                      ? 'Go offline'
-                      : 'Go online'
+                    ? `${displayOnline ? 'Currently online' : 'Currently offline'}. Select to ${
+                        displayOnline ? 'go offline' : 'go online'
+                      }.`
                     : 'Availability status unavailable'
                 }
                 disabled={availabilityBusy || !availabilityConfirmed}
                 onClick={() => handleSetOnlineOffline(!isOnline)}
-                className={`min-h-[48px] w-full sm:w-auto px-6 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-3 shadow-sm transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                className={`min-h-[52px] w-full sm:w-auto px-5 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-3 shadow-sm transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
                   displayOnline
-                    ? 'bg-slate-700 hover:bg-slate-800 text-white dark:bg-slate-600 dark:hover:bg-slate-500'
-                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    : 'bg-slate-600 hover:bg-slate-700 text-white dark:bg-slate-700 dark:hover:bg-slate-600'
                 }`}
               >
                 <span
                   className={`relative w-10 h-6 rounded-full transition-colors ${
-                    displayOnline ? 'bg-slate-500' : 'bg-emerald-800'
+                    displayOnline ? 'bg-emerald-800' : 'bg-slate-500'
                   }`}
                 >
                   <span
@@ -1877,14 +1877,23 @@ export function DriverView({
                     }`}
                   />
                 </span>
-                <span>
-                  {!availabilityConfirmed
-                    ? 'Status unavailable'
-                    : availabilityBusy
-                    ? 'Updating availability…'
-                    : isOnline
-                      ? 'Go Offline'
-                      : 'Go Online'}
+                <span className="text-left leading-tight">
+                  <span className="block text-[10px] uppercase tracking-wide text-white/75">
+                    {!availabilityConfirmed
+                      ? 'Status unconfirmed'
+                      : displayOnline
+                        ? 'Currently Online'
+                        : 'Currently Offline'}
+                  </span>
+                  <span className="block">
+                    {!availabilityConfirmed
+                      ? 'Status unavailable'
+                      : availabilityBusy
+                        ? 'Updating availability…'
+                        : displayOnline
+                          ? 'Go Offline'
+                          : 'Go Online'}
+                  </span>
                 </span>
               </button>
             </div>
