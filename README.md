@@ -38,18 +38,22 @@ Utah testing is development-only and requires a separate PostgreSQL database and
    ```
 
    `DATABASE_URL` must not refer to the development test database. The server routes Utah-testing connections to `DEVELOPMENT_TEST_DATABASE_URL` and refuses a database name without the required test suffix. Keep test UIDs limited to accounts created for this isolated database.
-3. Initialize the isolated database and seed operating areas:
+3. Initialize the isolated database and seed operating areas. For an existing test database, apply the additive driver-profile migration and seed:
 
    ```powershell
    npm install
-   npm run db:push
+   psql $env:DEVELOPMENT_TEST_DATABASE_URL -v ON_ERROR_STOP=1 -f migrations\0001_driver_vehicle_color.sql
    npm run db:seed
    npm run dev
    ```
 
-   No schema migration is required: the existing `countries` and `cities` tables store the Utah entries. The startup seed is repeatable and deactivates Utah entries when the development flags are disabled without deleting records. Use Stripe test keys only if configured; with no Stripe keys, the app uses its local test ledger. Cash is disabled for the Utah test market.
+   The migration only adds `drivers.vehicle_color` with a default and does not alter or delete existing records. For a newly created empty database, initialize the full schema with `npm run db:push` before applying the migration. The startup seed is repeatable and deactivates Utah entries when the development flags are disabled without deleting records. Use Stripe test keys only if configured; with no Stripe keys, the app uses its local test ledger. Cash is disabled for the Utah test market.
 4. Sign in with an allowlisted test UID. Open **Developer Testing Settings**, select Provo, Orem, Utah County, or Salt Lake City, and allow the browser/device to use location. The selected area is assigned to the passenger profile and, if present, an offline driver profile. GPS simulation is not used in Utah mode.
 5. Drivers must still pass the existing approval, background-check, document, and safety requirements. A driver must be assigned to the selected city and physically inside its configured geofence to go online. Passenger pickup and destination must also be inside the selected Utah area.
+
+## Driver Profile Management
+
+Open Driver mode and choose **Edit Profile** beside the driver status controls, or tap the driver profile picture. The profile includes editable name, preferred language, photo URL, vehicle details, existing secure document upload/replacement, operating-area and actual-GPS status, and the backend-derived readiness checklist. Phone and email remain read-only until secure contact verification is available. Vehicle or identity changes are saved for administrator review and disable online access until the affected verification is restored. Only allowlisted development test accounts can select Utah through the server-authorized development area control.
 
 Run the automated checks with:
 

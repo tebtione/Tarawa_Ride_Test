@@ -1,0 +1,2 @@
+ALTER TABLE drivers
+  ADD COLUMN IF NOT EXISTS vehicle_color text NOT NULL DEFAULT '';

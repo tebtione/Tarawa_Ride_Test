@@ -1,3 +1,5 @@
+import { isInsideOperatingArea, OperatingArea } from './operatingArea.ts';
+
 export const DRIVER_LOCATION_TIMEOUT_MS = 90_000;
 
 export function isStaleAvailabilityUpdate(
@@ -44,6 +46,23 @@ export function canDriverGoOnline(
     verificationStatus === 'approved' &&
     backgroundCheckStatus === 'passed' &&
     complianceReady
+  );
+}
+
+export function canDriverGoOnlineInArea(
+  driver: Pick<DriverAvailabilityEligibility, 'verificationStatus' | 'backgroundCheckStatus'>,
+  complianceReady: boolean,
+  area: OperatingArea | null | undefined,
+  location: { lat: unknown; lng: unknown }
+): boolean {
+  const { lat, lng } = location;
+  return Boolean(
+    canDriverGoOnline(driver.verificationStatus, driver.backgroundCheckStatus, complianceReady) &&
+      area &&
+      typeof lat === 'number' &&
+      typeof lng === 'number' &&
+      isValidDriverLocation(lat, lng) &&
+      isInsideOperatingArea(lat, lng, area)
   );
 }
 

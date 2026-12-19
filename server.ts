@@ -57,6 +57,7 @@ import {
 import { calculateFareBreakdown, haversineKm } from './src/lib/pricing.ts';
 import {
   canDriverGoOnline,
+  canDriverGoOnlineInArea,
   canDriverReceiveNewRides,
   DRIVER_LOCATION_TIMEOUT_MS,
   isLocationFresh,
@@ -64,6 +65,7 @@ import {
   isValidDriverLocation,
 } from './src/lib/driverAvailability.ts';
 import { isDevelopmentLocationSimulationAllowed } from './src/lib/locationSimulation.ts';
+import { isDriverProfilePatchAllowed } from './src/lib/driverProfile.ts';
 import { isInsideOperatingArea } from './src/lib/operatingArea.ts';
 import {
   canUseOperatingCountry,
@@ -3658,6 +3660,360 @@ app.post('/api/safety/incidents', requireAuth, async (req: AuthRequest, res) => 
 // DRIVER PORTAL ROUTES (Onboarding, Dispatch, Status, Earnings, Payouts)
 // ------------------------------------------------------------------
 
+app.get('/api/driver/profile', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const latQuery = req.query.lat;
+    const lngQuery = req.query.lng;
+    const gpsQueryProvided = latQuery !== undefined || lngQuery !== undefined;
+    const hasGpsFix =
+      typeof latQuery === 'string' &&
+      latQuery.trim() !== '' &&
+      typeof lngQuery === 'string' &&
+      lngQuery.trim() !== '';
+    if (gpsQueryProvided && !hasGpsFix) {
+      return res.status(400).json({ error: 'Provide both valid GPS latitude and longitude values.' });
+    }
+    const gpsLocation = hasGpsFix
+      ? { lat: Number(latQuery), lng: Number(lngQuery) }
+      : null;
+    if (hasGpsFix && !isValidDriverLocation(gpsLocation?.lat, gpsLocation?.lng)) {
+      return res.status(400).json({ error: 'GPS coordinates must contain valid latitude and longitude.' });
+    }
+
+    const compliance = await evaluateDriverCompliance(req.dbUser!.uid);
+    const driver = compliance.driver;
+    if (!driver) {
+      return res.status(404).json({
+        error: 'No driver profile exists yet. Complete the existing driver onboarding form first.',
+        compliance: compliance.compliance,
+      });
+    }
+    if (!canUseOperatingCountry(req.dbUser!.uid, driver.countryCode)) {
+      return res.status(403).json({ error: 'Your account is not authorized for its assigned operating area.' });
+    }
+
+    const [countryRows, cityRows, categoryRows, activeRideRows, residentialCityRows] = await Promise.all([
+      db.select().from(countries).where(eq(countries.code, driver.countryCode)).limit(1),
+      db.select().from(cities).where(
+        and(eq(cities.id, driver.cityId), eq(cities.countryCode, driver.countryCode), eq(cities.isActive, true))
+      ).limit(1),
+      db.select().from(vehicleCategories).where(eq(vehicleCategories.slug, driver.vehicleCategorySlug)).limit(1),
+      db.select({ id: rides.id }).from(rides).where(
+        and(eq(rides.driverUid, driver.uid), inArray(rides.status, ['accepted', 'arriving', 'in_progress']))
+      ).limit(1),
+      req.dbUser!.preferredCityId
+        ? db.select({ id: cities.id, name: cities.name })
+            .from(cities)
+            .where(and(
+              eq(cities.id, req.dbUser!.preferredCityId),
+              eq(cities.countryCode, req.dbUser!.countryCode)
+            ))
+            .limit(1)
+        : Promise.resolve([]),
+    ]);
+
+    const country = countryRows[0] || null;
+    const city = cityRows[0] || null;
+    const activeAreaAssigned = Boolean(country?.isActive && city);
+    const location = gpsLocation ?? { lat: Number.NaN, lng: Number.NaN };
+    const gpsInsideAssignedArea = Boolean(
+      activeAreaAssigned &&
+        city &&
+        gpsLocation &&
+        isInsideOperatingCity(location.lat, location.lng, city)
+    );
+    const canGoOnline = canDriverGoOnlineInArea(
+      driver,
+      compliance.compliance.isReadyToDrive,
+      activeAreaAssigned ? city : null,
+      location
+    ) && activeRideRows.length === 0;
+    const verifiedDocTypes = new Set(compliance.compliance.uploadedDocTypes);
+    const readiness = {
+      profileCompleted: compliance.compliance.hasProfile,
+      identityVerified:
+        driver.verificationStatus === 'approved' && driver.backgroundCheckStatus === 'passed',
+      licenseVerified: verifiedDocTypes.has('drivers_license'),
+      vehicleApproved:
+        driver.verificationStatus === 'approved' && verifiedDocTypes.has('vehicle_registration'),
+      requiredDocumentsApproved: compliance.compliance.missingDocTypes.length === 0,
+      safetyChecklistCompleted: compliance.compliance.safetyChecklistDone,
+      operatingAreaAssigned: activeAreaAssigned,
+      gpsPermissionGranted: hasGpsFix,
+      gpsInsideAssignedArea,
+      eligibleToGoOnline: canGoOnline,
+      missingRequirements: [
+        ...compliance.compliance.missingRequirements,
+        ...(!activeAreaAssigned ? ['Assigned country and city must be active and match the driver profile.'] : []),
+        ...(!hasGpsFix ? ['Allow device GPS access and refresh the location check.'] : []),
+        ...(hasGpsFix && activeAreaAssigned && !gpsInsideAssignedArea
+          ? [`Current GPS is outside the assigned operating area${city ? ` (${city.name}, ${country?.name})` : ''}.`]
+          : []),
+        ...(activeRideRows.length > 0 ? ['Finish the active trip before going online for new requests.'] : []),
+      ],
+    };
+
+    let utahTestArea: { enabled: boolean; cities: typeof cities.$inferSelect[] } = {
+      enabled: false,
+      cities: [],
+    };
+    if (
+      process.env.VITE_ENABLE_UTAH_TEST_AREA === 'true' &&
+      isUtahTestAreaEnabled() &&
+      isAuthorizedDevelopmentTestAccount(req.dbUser!.uid)
+    ) {
+      const utahCities = await db.select().from(cities).where(
+        and(
+          eq(cities.countryCode, UTAH_TEST_COUNTRY_CODE),
+          eq(cities.isActive, true)
+        )
+      );
+      utahTestArea = { enabled: utahCities.length > 0, cities: utahCities };
+    }
+
+    const [category] = categoryRows;
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.json({
+      user: req.dbUser,
+      residential: {
+        countryCode: req.dbUser!.countryCode,
+        city: residentialCityRows[0] || null,
+      },
+      driver,
+      country,
+      city,
+      vehicleCategory: category || null,
+      passengerCapacity: category?.capacity ?? null,
+      documents: compliance.documents.map(({ dataUrl: _privateData, ...document }) => document),
+      compliance: compliance.compliance,
+      readiness,
+      gps: {
+        permissionGranted: hasGpsFix,
+        coordinates: gpsLocation,
+        lastUpdatedAt: driver.lastLocationAt,
+        insideAssignedArea: gpsInsideAssignedArea,
+      },
+      utahTestArea,
+    });
+  } catch (error) {
+    console.error('Failed to load driver profile:', error);
+    res.status(500).json({ error: 'Unable to load driver profile.' });
+  }
+});
+
+app.patch('/api/driver/profile', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const body: unknown = req.body;
+    if (!isDriverProfilePatchAllowed(body)) {
+      return res.status(400).json({
+        error: 'Only profile name, photo, language and permitted vehicle details can be changed here. Phone/email changes require secure account verification; operating area changes use the authorized area selector.',
+      });
+    }
+    const entries = Object.entries(body);
+
+    const existingCompliance = await evaluateDriverCompliance(req.dbUser!.uid);
+    const existingDriver = existingCompliance.driver;
+    if (!existingDriver) {
+      return res.status(404).json({ error: 'Complete driver onboarding before editing a driver profile.' });
+    }
+    if (!canUseOperatingCountry(req.dbUser!.uid, existingDriver.countryCode)) {
+      return res.status(403).json({ error: 'Your account is not authorized for its assigned operating area.' });
+    }
+
+    const userUpdates: Partial<typeof users.$inferInsert> = {};
+    const driverUpdates: Partial<typeof drivers.$inferInsert> = {};
+    for (const [key, value] of entries) {
+      if (key === 'fullName') {
+        if (typeof value !== 'string') return res.status(400).json({ error: 'Enter a valid full name.' });
+        const fullName = value.replace(/[\u0000-\u001f\u007f]/g, '').trim().replace(/\s+/g, ' ');
+        if (fullName.length < 2 || fullName.length > 100) {
+          return res.status(400).json({ error: 'Full name must be between 2 and 100 characters.' });
+        }
+        userUpdates.fullName = fullName;
+        driverUpdates.fullName = fullName;
+      } else if (key === 'preferredLanguage') {
+        if (!['en', 'gil'].includes(String(value))) {
+          return res.status(400).json({ error: 'Select a supported preferred language.' });
+        }
+        userUpdates.preferredLanguage = String(value);
+      } else if (key === 'avatarUrl') {
+        if (typeof value !== 'string' || value.length > 2048) {
+          return res.status(400).json({ error: 'Profile picture URL must be 2,048 characters or fewer.' });
+        }
+        const avatarUrl = value.trim();
+        if (/[\u0000-\u001f\u007f]/.test(avatarUrl)) {
+          return res.status(400).json({ error: 'Enter a valid profile picture URL.' });
+        }
+        if (avatarUrl && !avatarUrl.startsWith('/') && !avatarUrl.startsWith('https://')) {
+          return res.status(400).json({ error: 'Use an HTTPS profile picture URL or a same-site image path.' });
+        }
+        if (avatarUrl.startsWith('//') || avatarUrl.includes('\\')) {
+          return res.status(400).json({ error: 'Enter a valid same-site profile picture path.' });
+        }
+        userUpdates.avatarUrl = avatarUrl;
+        driverUpdates.avatarUrl = avatarUrl;
+      } else if (key === 'vehicleMake' || key === 'vehicleModel') {
+        if (typeof value !== 'string') return res.status(400).json({ error: 'Vehicle make and model must be text.' });
+        const textValue = value.trim().replace(/\s+/g, ' ');
+        if (textValue.length < 2 || textValue.length > 80) {
+          return res.status(400).json({ error: 'Vehicle make and model must be between 2 and 80 characters.' });
+        }
+        if (key === 'vehicleMake') driverUpdates.vehicleMake = textValue;
+        else driverUpdates.vehicleModel = textValue;
+      } else if (key === 'vehicleYear') {
+        const year = validateDriverVehicleYear(value);
+        if (!year.valid) return res.status(400).json({ error: year.error, field: year.field });
+        driverUpdates.vehicleYear = year.year;
+      } else if (key === 'vehicleColor') {
+        if (typeof value !== 'string') return res.status(400).json({ error: 'Vehicle color must be text.' });
+        const color = value.trim().replace(/\s+/g, ' ');
+        if (color.length < 2 || color.length > 40 || /[\u0000-\u001f\u007f]/.test(color)) {
+          return res.status(400).json({ error: 'Vehicle color must be between 2 and 40 characters.' });
+        }
+        driverUpdates.vehicleColor = color;
+      } else if (key === 'plateNumber') {
+        if (typeof value !== 'string') return res.status(400).json({ error: 'Enter a valid registration plate.' });
+        const plate = validatePlateForCountry(value, existingDriver.countryCode);
+        if (!plate.valid) return res.status(400).json({ error: plate.error, field: key });
+        driverUpdates.plateNumber = plate.formatted;
+      } else if (key === 'licenseNumber') {
+        if (typeof value !== 'string') return res.status(400).json({ error: 'Enter a valid driver license number.' });
+        const license = validateLicenseForCountry(value, existingDriver.countryCode);
+        if (!license.valid) return res.status(400).json({ error: license.error, field: key });
+        driverUpdates.licenseNumber = license.formatted;
+      } else if (key === 'insurancePolicy') {
+        if (typeof value !== 'string' || value.length > 100) {
+          return res.status(400).json({ error: 'Enter a valid insurance policy number.' });
+        }
+        const insurance = value.trim().toUpperCase();
+        if (
+          (existingCompliance.compliance.commercialInsuranceRequired && insurance.length < 3) ||
+          (insurance.length > 0 && insurance.length < 3)
+        ) {
+          return res.status(400).json({ error: 'Insurance policy numbers must contain at least 3 characters.' });
+        }
+        driverUpdates.insurancePolicy = insurance;
+      } else if (key === 'vehicleCategorySlug') {
+        if (typeof value !== 'string' || value.length > 60) {
+          return res.status(400).json({ error: 'Select an available vehicle category.' });
+        }
+        const [category] = await db.select({ slug: vehicleCategories.slug })
+          .from(vehicleCategories)
+          .where(and(eq(vehicleCategories.slug, value), eq(vehicleCategories.isActive, true)))
+          .limit(1);
+        if (!category) return res.status(400).json({ error: 'Selected vehicle category is unavailable.' });
+        driverUpdates.vehicleCategorySlug = category.slug;
+      }
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const [driver] = await tx.select().from(drivers)
+        .where(eq(drivers.uid, req.dbUser!.uid))
+        .for('update')
+        .limit(1);
+      if (!driver) return { error: 'Driver profile not found.', status: 404 as const };
+      const [activeRide] = await tx.select({ id: rides.id }).from(rides)
+        .where(and(
+          eq(rides.driverUid, driver.uid),
+          inArray(rides.status, ['accepted', 'arriving', 'in_progress'])
+        ))
+        .limit(1);
+      if (driver.isOnline || activeRide) {
+        return { error: 'Go offline and finish active trips before saving profile changes.', status: 409 as const };
+      }
+
+      const vehicleFields: Array<keyof typeof driverUpdates> = [
+        'vehicleMake',
+        'vehicleModel',
+        'vehicleYear',
+        'vehicleColor',
+        'plateNumber',
+        'vehicleCategorySlug',
+        'insurancePolicy',
+        'licenseNumber',
+      ];
+      const changedVehicleFields = vehicleFields.filter(
+        (field) => driverUpdates[field] !== undefined && driverUpdates[field] !== driver[field as keyof typeof driver]
+      );
+      const nameChanged = driverUpdates.fullName !== undefined && driverUpdates.fullName !== driver.fullName;
+      const needsReview = changedVehicleFields.length > 0 || nameChanged;
+      const [updatedDriver] = await tx.update(drivers)
+        .set({
+          ...driverUpdates,
+          ...(needsReview
+            ? {
+                verificationStatus: 'under_review',
+                isOnline: false,
+                lastAvailabilityAt: new Date(),
+                lastLocationAt: null,
+              }
+            : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(drivers.id, driver.id))
+        .returning();
+      const [updatedUser] = Object.keys(userUpdates).length > 0
+        ? await tx.update(users)
+            .set(userUpdates)
+            .where(eq(users.uid, req.dbUser!.uid))
+            .returning()
+        : await tx.select().from(users).where(eq(users.uid, req.dbUser!.uid)).limit(1);
+
+      if (needsReview) {
+        if (changedVehicleFields.some((field) =>
+          ['vehicleMake', 'vehicleModel', 'vehicleYear', 'vehicleColor', 'plateNumber', 'vehicleCategorySlug'].includes(field)
+        )) {
+          await tx.update(driverDocuments)
+            .set({ status: 'submitted' })
+            .where(and(
+              eq(driverDocuments.driverUid, driver.uid),
+              eq(driverDocuments.docType, 'vehicle_registration'),
+              eq(driverDocuments.status, 'verified')
+            ));
+        }
+        if (changedVehicleFields.includes('licenseNumber') || nameChanged) {
+          await tx.update(driverDocuments)
+            .set({ status: 'submitted' })
+            .where(and(
+              eq(driverDocuments.driverUid, driver.uid),
+              eq(driverDocuments.docType, 'drivers_license'),
+              eq(driverDocuments.status, 'verified')
+            ));
+        }
+        if (changedVehicleFields.includes('insurancePolicy')) {
+          await tx.update(driverDocuments)
+            .set({ status: 'submitted' })
+            .where(and(
+              eq(driverDocuments.driverUid, driver.uid),
+              eq(driverDocuments.docType, 'commercial_insurance'),
+              eq(driverDocuments.status, 'verified')
+            ));
+        }
+      }
+      return { driver: updatedDriver, user: updatedUser, needsReview };
+    });
+
+    if ('error' in result) {
+      const errorStatus =
+        'status' in result && typeof result.status === 'number' ? result.status : 500;
+      return res.status(errorStatus).json({ error: result.error });
+    }
+    syncDriverWsAvailability(result.driver.uid, false, result.driver.cityId, result.driver.countryCode);
+    if (result.needsReview) broadcastEvent('catalog:updated', { reason: 'driver_profile_requires_review' });
+    const updatedCompliance = await evaluateDriverCompliance(req.dbUser!.uid);
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.json({
+      user: result.user,
+      driver: result.driver,
+      compliance: updatedCompliance.compliance,
+      requiresReverification: result.needsReview,
+    });
+  } catch (error) {
+    console.error('Failed to update driver profile:', error);
+    res.status(500).json({ error: 'Unable to save driver profile changes.' });
+  }
+});
+
 app.get('/api/driver/workspace', requireAuth, async (req: AuthRequest, res) => {
   try {
     await expireStaleDrivers();
@@ -4033,7 +4389,12 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
           };
         }
         location = { lat: payload.lat as number, lng: payload.lng as number };
-        if (!isInsideOperatingCity(location.lat, location.lng, city)) {
+        if (!canDriverGoOnlineInArea(
+          lockedDriver,
+          transactionCompliance.compliance.isReadyToDrive,
+          city,
+          location
+        )) {
           return {
             error: `GPS validation failed for ${city.name}, ${lockedDriver.countryCode}. Current GPS: ${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}. Assigned operating area: ${lockedDriver.countryCode}/${city.name}.`,
             status: 403 as const,

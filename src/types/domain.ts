@@ -56,6 +56,8 @@ export interface DriverRecord {
   vehicleMake: string;
   vehicleModel: string;
   vehicleYear?: number;
+  vehicleColor?: string;
+  passengerCapacity?: number;
   plateNumber: string;
   licenseNumber?: string;
   insurancePolicy?: string;

@@ -116,6 +116,7 @@ export const drivers = pgTable('drivers', {
   vehicleMake: text('vehicle_make').notNull(),
   vehicleModel: text('vehicle_model').notNull(),
   vehicleYear: integer('vehicle_year').notNull().default(2023),
+  vehicleColor: text('vehicle_color').notNull().default(''),
   plateNumber: text('plate_number').notNull(),
   licenseNumber: text('license_number').notNull(),
   insurancePolicy: text('insurance_policy').notNull().default(''),

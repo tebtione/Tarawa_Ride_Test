@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   canDriverGoOnline,
+  canDriverGoOnlineInArea,
   canDriverReceiveNewRides,
   DRIVER_LOCATION_TIMEOUT_MS,
   isLocationFresh,
@@ -16,6 +17,7 @@ import {
   resolveSimulatedLocation,
 } from '../src/lib/locationSimulation.ts';
 import { isInsideOperatingArea } from '../src/lib/operatingArea.ts';
+import { isDriverProfilePatchAllowed } from '../src/lib/driverProfile.ts';
 import { validatePhoneForCountry } from '../src/lib/countryFormats.ts';
 import { getPaymentProviderStatus } from '../src/lib/payments.ts';
 import { TARAWA_OPERATING_CITIES } from '../src/data/tarawaOperatingAreas.ts';
@@ -42,6 +44,54 @@ test('only approved, passed, compliant drivers can go online', () => {
   assert.equal(canDriverGoOnline('approved', 'failed', true), false);
   assert.equal(canDriverGoOnline('approved', 'pending', true), false);
   assert.equal(canDriverGoOnline('approved', 'passed', false), false);
+});
+
+test('driver online eligibility uses the assigned operating area and current GPS fix', () => {
+  const provo = UTAH_TEST_OPERATING_AREAS.find((area) => area.name === 'Provo');
+  assert.ok(provo);
+  const driver = { verificationStatus: 'approved', backgroundCheckStatus: 'passed' };
+  assert.equal(
+    canDriverGoOnlineInArea(driver, true, provo, { lat: 40.2338, lng: -111.6585 }),
+    true
+  );
+  assert.equal(
+    canDriverGoOnlineInArea(driver, true, provo, { lat: 1.3291, lng: 172.979 }),
+    false
+  );
+  assert.equal(
+    canDriverGoOnlineInArea(driver, true, provo, { lat: 91, lng: -111.6585 }),
+    false
+  );
+  assert.equal(
+    canDriverGoOnlineInArea({ ...driver, verificationStatus: 'pending' }, true, provo, {
+      lat: 40.2338,
+      lng: -111.6585,
+    }),
+    false
+  );
+  assert.equal(canDriverGoOnlineInArea(driver, false, provo, { lat: 40.2338, lng: -111.6585 }), false);
+  assert.equal(canDriverGoOnlineInArea(driver, true, null, { lat: 40.2338, lng: -111.6585 }), false);
+});
+
+test('driver profile edits reject contact, area, verification, role, and financial fields', () => {
+  assert.equal(isDriverProfilePatchAllowed({ fullName: 'Test Driver' }), true);
+  assert.equal(isDriverProfilePatchAllowed({ vehicleColor: 'Blue', vehicleYear: 2022 }), true);
+  for (const field of [
+    'phone',
+    'email',
+    'countryCode',
+    'cityId',
+    'verificationStatus',
+    'backgroundCheckStatus',
+    'role',
+    'rating',
+    'availableBalanceUsd',
+    'isOnline',
+  ]) {
+    assert.equal(isDriverProfilePatchAllowed({ [field]: 'unauthorized' }), false, `${field} is protected`);
+  }
+  assert.equal(isDriverProfilePatchAllowed({}), false);
+  assert.equal(isDriverProfilePatchAllowed([]), false);
 });
 
 test('location freshness rejects absent, invalid, future, and expired heartbeats', () => {

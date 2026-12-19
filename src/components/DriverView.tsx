@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Square,
   Wallet,
+  UserRound,
   X,
   Zap,
 } from 'lucide-react';
@@ -51,6 +52,7 @@ import {
   VehicleCategory,
 } from '../types/domain.ts';
 import { DriverDocumentsUpload } from './DriverDocumentsUpload.tsx';
+import { DriverProfileManagement } from './DriverProfileManagement.tsx';
 import { DriverSafetyRules } from './DriverSafetyRules.tsx';
 import { DriverWeeklyEarningsChart } from './DriverWeeklyEarningsChart.tsx';
 import { MobileAppQrCard } from './MobileAppQrCard.tsx';
@@ -130,6 +132,7 @@ export function DriverView({
   const lastLocationPersistAtRef = useRef(0);
   const [simulatingDrive, setSimulatingDrive] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
+  const [showDriverProfile, setShowDriverProfile] = useState(false);
   const [pickupPinInput, setPickupPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinBusy, setPinBusy] = useState(false);
@@ -1178,10 +1181,38 @@ export function DriverView({
     );
   }
 
+  if (showDriverProfile && driver) {
+    return (
+      <DriverProfileManagement
+        driver={driver}
+        categories={categories}
+        documents={documents}
+        insuranceRequired={isInsuranceRequired}
+        onBack={() => setShowDriverProfile(false)}
+        onSaved={async () => {
+          await loadWorkspace();
+          await refreshProfile();
+        }}
+        onUpload={handleUploadDocument}
+        onDelete={handleDeleteDocument}
+      />
+    );
+  }
+
   // STRICT BLOCKING GATE: Driver cannot go online, see requests, or drive until 100% verified
   if (!isReadyToDrive) {
     return (
       <div className="max-w-[1120px] mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {driver && (
+          <button
+            type="button"
+            onClick={() => setShowDriverProfile(true)}
+            className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+          >
+            <UserRound className="h-4 w-4" />
+            Edit Driver Profile
+          </button>
+        )}
         {statusMsg && (
           <div className="p-3.5 rounded-xl bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 text-xs text-teal-900 dark:text-teal-200 flex items-center justify-between gap-3">
             <span>{statusMsg}</span>
@@ -1779,12 +1810,20 @@ export function DriverView({
       {/* Driver Top Status Strip with Explicit Online / Offline Buttons */}
       <div className="flex flex-wrap items-center justify-between gap-4 p-5 modern-card rounded-2xl">
         <div className="flex items-center gap-4">
-          <img
-            src={driver?.avatarUrl || '/images/avatar_driver_pacific_1796076603685.jpg'}
-            alt={driver?.fullName || profile?.fullName || 'Driver'}
-            referrerPolicy="no-referrer"
-            className="w-12 h-12 rounded-full object-cover border border-slate-200"
-          />
+          <button
+            type="button"
+            onClick={() => driver && setShowDriverProfile(true)}
+            aria-label="Open driver profile"
+            disabled={!driver}
+            className="rounded-full disabled:cursor-default"
+          >
+            <img
+              src={driver?.avatarUrl || '/images/avatar_driver_pacific_1796076603685.jpg'}
+              alt={driver?.fullName || profile?.fullName || 'Driver'}
+              referrerPolicy="no-referrer"
+              className="w-12 h-12 rounded-full object-cover border border-slate-200"
+            />
+          </button>
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-lg font-bold text-slate-950">
@@ -1809,6 +1848,16 @@ export function DriverView({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {driver && (
+            <button
+              type="button"
+              onClick={() => setShowDriverProfile(true)}
+              className="h-11 px-3.5 rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 text-xs font-semibold text-teal-800 flex items-center gap-1.5"
+            >
+              <UserRound className="w-4 h-4" />
+              <span>Edit Profile</span>
+            </button>
+          )}
           {driver && (
             <div className="text-left sm:text-right pr-3 border-r border-slate-200">
               <div className="flex items-center gap-1.5 sm:justify-end">
