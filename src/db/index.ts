@@ -2,6 +2,11 @@ import 'dotenv/config';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool, PoolConfig } from 'pg';
 import * as schema from './schema.ts';
+import {
+  getDedicatedDevelopmentTestDatabaseUrl,
+  isUtahTestAreaEnabled,
+  isUtahTestAreaRequested,
+} from '../lib/developmentTestArea.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
@@ -63,7 +68,15 @@ export async function withDbRetry<T>(
 }
 
 function buildPoolConfig(): PoolConfig {
-  const databaseUrl = (process.env.DATABASE_URL || '').trim();
+  const testAreaRequested = isUtahTestAreaRequested();
+  if (testAreaRequested && !isUtahTestAreaEnabled()) {
+    throw new Error(
+      'Utah test area requires an authorized test UID, development test payments, and STRIPE_MODE=test.'
+    );
+  }
+  const databaseUrl = testAreaRequested
+    ? getDedicatedDevelopmentTestDatabaseUrl()
+    : (process.env.DATABASE_URL || '').trim();
   const hasCloudSqlVars = Boolean(
     process.env.SQL_HOST && process.env.SQL_USER && process.env.SQL_DB_NAME
   );
@@ -76,7 +89,7 @@ function buildPoolConfig(): PoolConfig {
     keepAliveInitialDelayMillis: 10_000,
   };
 
-  if (hasCloudSqlVars) {
+  if (hasCloudSqlVars && !testAreaRequested) {
     return {
       ...baseOptions,
       host: process.env.SQL_HOST,

@@ -19,6 +19,13 @@ export interface DriverAvailabilityEligibility {
   lastLocationAt: Date | null | undefined;
 }
 
+export function isSameOperatingArea(
+  first: { countryCode: string; cityId: number },
+  second: { countryCode: string; cityId: number }
+): boolean {
+  return first.countryCode === second.countryCode && first.cityId === second.cityId;
+}
+
 export function isLocationFresh(
   lastLocationAt: Date | null | undefined,
   now = Date.now()

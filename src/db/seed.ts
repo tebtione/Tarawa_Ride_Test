@@ -10,6 +10,8 @@ import {
 } from './schema.ts';
 import { and, eq, isNull, ne } from 'drizzle-orm';
 import { TARAWA_OPERATING_CITIES } from '../data/tarawaOperatingAreas.ts';
+import { UTAH_TEST_COUNTRY, UTAH_TEST_OPERATING_AREAS } from '../data/utahTestOperatingAreas.ts';
+import { isUtahTestAreaEnabled } from '../lib/developmentTestArea.ts';
 
 const KIRIBATI_COUNTRY = {
   code: 'KI',
@@ -29,11 +31,95 @@ const KIRIBATI_COUNTRY = {
   isActive: true,
 };
 
+async function ensureUtahTestAreaSetup() {
+  const enabled = isUtahTestAreaEnabled();
+  const [existingCountry] = await db
+    .select()
+    .from(countries)
+    .where(eq(countries.code, UTAH_TEST_COUNTRY.code))
+    .limit(1);
+
+  if (!enabled) {
+    if (existingCountry?.isActive) {
+      await db
+        .update(countries)
+        .set({ isActive: false })
+        .where(eq(countries.code, UTAH_TEST_COUNTRY.code));
+    }
+    await db
+      .update(cities)
+      .set({ isActive: false })
+      .where(eq(cities.countryCode, UTAH_TEST_COUNTRY.code));
+    await db
+      .update(drivers)
+      .set({ isOnline: false, lastAvailabilityAt: new Date(), updatedAt: new Date() })
+      .where(and(eq(drivers.countryCode, UTAH_TEST_COUNTRY.code), eq(drivers.isOnline, true)));
+    await db
+      .update(commissionRules)
+      .set({ isActive: false })
+      .where(eq(commissionRules.countryCode, UTAH_TEST_COUNTRY.code));
+    return;
+  }
+
+  if (existingCountry) {
+    await db
+      .update(countries)
+      .set(UTAH_TEST_COUNTRY)
+      .where(eq(countries.id, existingCountry.id));
+  } else {
+    await db.insert(countries).values(UTAH_TEST_COUNTRY);
+  }
+
+  const existingCities = await db
+    .select()
+    .from(cities)
+    .where(eq(cities.countryCode, UTAH_TEST_COUNTRY.code));
+  const configuredCityIds = new Set<number>();
+  for (const area of UTAH_TEST_OPERATING_AREAS) {
+    const existing = existingCities.find((city) => city.name === area.name);
+    if (existing) {
+      configuredCityIds.add(existing.id);
+      await db
+        .update(cities)
+        .set({ ...area, isActive: true })
+        .where(eq(cities.id, existing.id));
+    } else {
+      await db.insert(cities).values({ ...area, isActive: true });
+    }
+  }
+  for (const existing of existingCities) {
+    if (configuredCityIds.has(existing.id)) continue;
+    await db.update(cities).set({ isActive: false }).where(eq(cities.id, existing.id));
+  }
+
+  const [existingRule] = await db
+    .select()
+    .from(commissionRules)
+    .where(and(eq(commissionRules.countryCode, UTAH_TEST_COUNTRY.code), eq(commissionRules.serviceType, 'ride')))
+    .limit(1);
+  if (existingRule) {
+    await db
+      .update(commissionRules)
+      .set({ isActive: true })
+      .where(eq(commissionRules.id, existingRule.id));
+  } else {
+    await db.insert(commissionRules).values({
+      label: 'Utah Development Test Ride Rate',
+      countryCode: UTAH_TEST_COUNTRY.code,
+      serviceType: 'ride',
+      commissionPct: 10,
+      bookingFeeUsd: 0.35,
+      serviceFeePct: 3,
+      minFareUsd: 1.95,
+      isActive: true,
+    });
+  }
+}
+
 let seededPromise: Promise<void> | null = null;
 
 /**
- * Guarantees the database stays cleanly Kiribati-only and always has Kiribati,
- * its Tarawa operating hubs, and active Kiribati pricing rules on startup.
+ * Ensures production Kiribati data and optional isolated Utah test areas exist.
  */
 async function ensureKiribatiSetup() {
   // 1. Ensure Kiribati exists and stays active
@@ -63,35 +149,44 @@ async function ensureKiribatiSetup() {
     await db.insert(cities).values(missingCities);
   }
 
-  // 3. Remove any non-Kiribati countries, cities, or commission rules if ever introduced
-  const allKiCities = await db
-    .select()
-    .from(cities)
-    .where(eq(cities.countryCode, 'KI'));
-  const defaultCityId = allKiCities[0]?.id;
+  await ensureUtahTestAreaSetup();
 
-  await db
-    .update(users)
-    .set({ countryCode: 'KI' })
-    .where(ne(users.countryCode, 'KI'));
-
-  if (defaultCityId) {
-    await db
-      .update(drivers)
-      .set({ countryCode: 'KI', cityId: defaultCityId })
-      .where(ne(drivers.countryCode, 'KI'));
+  // Keep other markets inactive without deleting records or rewriting users/drivers.
+  const testAreaEnabled = isUtahTestAreaEnabled();
+  const otherCountries = await db.select().from(countries).where(ne(countries.code, 'KI'));
+  for (const country of otherCountries) {
+    if (testAreaEnabled && country.code === UTAH_TEST_COUNTRY.code) continue;
+    if (country.isActive) {
+      await db
+        .update(countries)
+        .set({ isActive: false })
+        .where(eq(countries.id, country.id));
+    }
   }
-
-  await db
-    .delete(commissionRules)
+  const otherCities = await db.select().from(cities).where(ne(cities.countryCode, 'KI'));
+  for (const city of otherCities) {
+    if (testAreaEnabled && city.countryCode === UTAH_TEST_COUNTRY.code) continue;
+    if (city.isActive) {
+      await db.update(cities).set({ isActive: false }).where(eq(cities.id, city.id));
+    }
+  }
+  const otherRules = await db
+    .select()
+    .from(commissionRules)
     .where(ne(commissionRules.countryCode, 'KI'));
+  for (const rule of otherRules) {
+    if (testAreaEnabled && rule.countryCode === UTAH_TEST_COUNTRY.code) continue;
+    if (rule.isActive) {
+      await db
+        .update(commissionRules)
+        .set({ isActive: false })
+        .where(eq(commissionRules.id, rule.id));
+    }
+  }
   await db
     .update(commissionRules)
     .set({ countryCode: 'KI' })
     .where(isNull(commissionRules.countryCode));
-
-  await db.delete(cities).where(ne(cities.countryCode, 'KI'));
-  await db.delete(countries).where(ne(countries.code, 'KI'));
 
   // 4. Ensure Kiribati standard ride commission rule exists
   const existingKiRules = await db
@@ -299,5 +394,6 @@ export async function runSeed() {
     avatarUrl: '/images/avatar_driver_pacific_1796076603685.jpg',
   });
 
-  console.log('Tarawa Ride Kiribati seed completed.');
+  await ensureUtahTestAreaSetup();
+  console.log('Tarawa Ride seed completed.');
 }

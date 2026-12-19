@@ -65,6 +65,9 @@ interface DriverViewProps {
   wsEvents: { event: string; payload: unknown; timestamp: number } | null;
   locationSimulationEnabled: boolean;
   locationSimulationSettings: LocationSimulationSettings;
+  actualGpsRequired: boolean;
+  selectedCountryCode: string;
+  selectedCityId: number;
   onDriverPresenceChange?: () => void;
 }
 
@@ -88,11 +91,16 @@ export function DriverView({
   wsEvents,
   locationSimulationEnabled,
   locationSimulationSettings,
+  actualGpsRequired,
+  selectedCountryCode,
+  selectedCityId,
   onDriverPresenceChange,
 }: DriverViewProps) {
   const { firebaseUser, profile, authFetch, signInWithGoogle, refreshProfile } = useAuth();
   const developmentSimulation =
-    locationSimulationEnabled && isSimulatedLocationSelected(locationSimulationSettings);
+    !actualGpsRequired &&
+    locationSimulationEnabled &&
+    isSimulatedLocationSelected(locationSimulationSettings);
   const simulatedLocation = developmentSimulation
     ? resolveSimulatedLocation(locationSimulationSettings)
     : null;
@@ -112,6 +120,8 @@ export function DriverView({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [availabilityBusy, setAvailabilityBusy] = useState(false);
   const [availabilityConfirmed, setAvailabilityConfirmed] = useState(true);
+  const [gpsPermissionStatus, setGpsPermissionStatus] = useState<'unknown' | 'granted' | 'denied'>('unknown');
+  const [lastGpsCoordinates, setLastGpsCoordinates] = useState<{ lat: number; lng: number } | null>(null);
   const availabilityBusyRef = useRef(false);
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [acceptingRideId, setAcceptingRideId] = useState<number | null>(null);
@@ -192,8 +202,8 @@ export function DriverView({
   const [formState, setFormState] = useState({
     fullName: profile?.fullName || '',
     phone: profile?.phone || '',
-    countryCode: 'KI',
-    cityId: cities[0]?.id || 0,
+    countryCode: selectedCountryCode,
+    cityId: selectedCityId || cities.find((city) => city.countryCode === selectedCountryCode)?.id || 0,
     vehicleCategorySlug: 'economy',
     vehicleMake: 'Toyota',
     vehicleModel: 'Corolla Hybrid',
@@ -204,15 +214,15 @@ export function DriverView({
   });
 
   useEffect(() => {
-    const kiCities = cities.filter((c) => c.countryCode === 'KI');
-    if (kiCities.length > 0 && !kiCities.some((c) => c.id === formState.cityId)) {
+    const activeCities = cities.filter((c) => c.countryCode === selectedCountryCode);
+    if (activeCities.length > 0 && !activeCities.some((c) => c.id === formState.cityId)) {
       setFormState((prev) => ({
         ...prev,
-        countryCode: 'KI',
-        cityId: kiCities[0].id,
+        countryCode: selectedCountryCode,
+        cityId: activeCities.find((city) => city.id === selectedCityId)?.id || activeCities[0].id,
       }));
     }
-  }, [cities, formState.cityId]);
+  }, [cities, formState.cityId, selectedCountryCode, selectedCityId]);
 
   useEffect(() => {
     if (profile?.fullName && !formState.fullName) {
@@ -309,6 +319,10 @@ export function DriverView({
   useEffect(() => {
     loadWorkspace();
   }, [loadWorkspace]);
+
+  useEffect(() => {
+    if (firebaseUser) void loadWorkspace();
+  }, [firebaseUser, selectedCountryCode, selectedCityId, loadWorkspace]);
 
   // Listen to WebSocket dispatch & chat events
   useEffect(() => {
@@ -763,28 +777,33 @@ export function DriverView({
           location = { ...simulatedLocation, heading: 0 };
         } else {
           if (!navigator.geolocation) {
+            setGpsPermissionStatus('denied');
             setStatusMsg('Location access is required to go online. Use a device with GPS support.');
             return;
           }
           location = await new Promise((resolve, reject) => {
             navigator.geolocation.getCurrentPosition(
               (pos) =>
-                resolve({
-                  lat: Math.round(pos.coords.latitude * 100000) / 100000,
-                  lng: Math.round(pos.coords.longitude * 100000) / 100000,
-                  heading:
-                    pos.coords.heading != null && Number.isFinite(pos.coords.heading)
-                      ? Math.min(359.99, Math.max(0, pos.coords.heading))
-                      : 0,
-                }),
+                {
+                  setGpsPermissionStatus('granted');
+                  resolve({
+                    lat: Math.round(pos.coords.latitude * 100000) / 100000,
+                    lng: Math.round(pos.coords.longitude * 100000) / 100000,
+                    heading:
+                      pos.coords.heading != null && Number.isFinite(pos.coords.heading)
+                        ? Math.min(359.99, Math.max(0, pos.coords.heading))
+                        : 0,
+                  });
+                },
               (error) =>
-                reject(
-                  new Error(
+                {
+                  setGpsPermissionStatus('denied');
+                  reject(new Error(
                     error.code === error.PERMISSION_DENIED
                       ? 'Location permission is required before you can go online.'
                       : 'Unable to determine your current location. Check GPS and try again.'
-                  )
-                ),
+                  ));
+                },
               { enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 }
             );
           });
@@ -793,6 +812,7 @@ export function DriverView({
         setSimulatingDrive(false);
       }
 
+      if (location) setLastGpsCoordinates({ lat: location.lat, lng: location.lng });
       const res = await authFetch('/api/driver/availability', {
         method: 'PATCH',
         body: JSON.stringify({
@@ -1867,6 +1887,18 @@ export function DriverView({
                   : 'Not recorded'}
               </span>
             </div>
+            {actualGpsRequired && (
+              <div className="rounded-lg border border-teal-200 bg-teal-50 p-2 text-[11px] text-teal-950 dark:border-teal-900 dark:bg-teal-950/30 dark:text-teal-100">
+                <p>Active operating area: {driver?.countryCode || selectedCountryCode} / {cities.find((city) => city.id === (driver?.cityId || selectedCityId))?.name || 'Not assigned'}</p>
+                <p>Assigned driver area: {driver ? `${driver.countryCode} / ${cities.find((city) => city.id === driver.cityId)?.name || driver.cityId}` : 'No driver profile'}</p>
+                <p>GPS permission: {gpsPermissionStatus}</p>
+                <p>Current GPS: {(lastGpsCoordinates?.lat ?? driver?.currentLat)?.toFixed(5) ?? '—'}, {(lastGpsCoordinates?.lng ?? driver?.currentLng)?.toFixed(5) ?? '—'}</p>
+                <p>Operating-area validation: {driver?.isOnline ? 'Inside area; online' : statusMsg?.includes('GPS validation failed') ? 'Outside assigned area' : 'Not yet validated'}</p>
+                {driverCompliance?.missingRequirements.length ? (
+                  <p>Missing verification or safety requirements: {driverCompliance.missingRequirements.join(', ')}</p>
+                ) : null}
+              </div>
+            )}
             <div className="flex flex-col sm:items-end gap-2">
               <button
                 type="button"

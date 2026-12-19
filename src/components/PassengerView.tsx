@@ -122,7 +122,9 @@ export function PassengerView({
 }: PassengerViewProps) {
   const { firebaseUser, profile, authFetch, signInWithGoogle } = useAuth();
   const developmentSimulation =
-    locationSimulationEnabled && isSimulatedLocationSelected(locationSimulationSettings);
+    selectedCountry.code !== 'US' &&
+    locationSimulationEnabled &&
+    isSimulatedLocationSelected(locationSimulationSettings);
   const simulatedLocation = developmentSimulation
     ? resolveSimulatedLocation(locationSimulationSettings)
     : null;
@@ -564,7 +566,7 @@ export function PassengerView({
 
   const getLocalNearbySpots = useCallback(
     (lat: number, lng: number): MapNearbySpot[] =>
-      OFFLINE_GAZETTEER.map((place) => ({
+      OFFLINE_GAZETTEER.filter((place) => place.countryCode === selectedCountry.code).map((place) => ({
         id: place.id,
         name: place.name,
         address: `${place.name}, ${place.city}`,
@@ -572,7 +574,7 @@ export function PassengerView({
         lng: place.lng,
         distanceKm: Math.round(haversineKm(lat, lng, place.lat, place.lng) * 100) / 100,
       }))
-        .filter((p) => p.distanceKm <= 8 || p.id.startsWith(`${selectedCountry.code.toLowerCase()}-`))
+        .filter((p) => p.distanceKm <= 8)
         .sort((a, b) => a.distanceKm - b.distanceKm)
         .slice(0, 4),
     [selectedCountry.code]

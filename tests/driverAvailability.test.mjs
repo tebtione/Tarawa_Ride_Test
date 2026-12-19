@@ -5,6 +5,7 @@ import {
   canDriverReceiveNewRides,
   DRIVER_LOCATION_TIMEOUT_MS,
   isLocationFresh,
+  isSameOperatingArea,
   isStaleAvailabilityUpdate,
   isValidDriverLocation,
 } from '../src/lib/driverAvailability.ts';
@@ -15,7 +16,15 @@ import {
   resolveSimulatedLocation,
 } from '../src/lib/locationSimulation.ts';
 import { isInsideOperatingArea } from '../src/lib/operatingArea.ts';
+import { validatePhoneForCountry } from '../src/lib/countryFormats.ts';
+import { getPaymentProviderStatus } from '../src/lib/payments.ts';
 import { TARAWA_OPERATING_CITIES } from '../src/data/tarawaOperatingAreas.ts';
+import { UTAH_TEST_OPERATING_AREAS } from '../src/data/utahTestOperatingAreas.ts';
+import {
+  canUseOperatingCountry,
+  getDedicatedDevelopmentTestDatabaseUrl,
+  isUtahTestAreaEnabled,
+} from '../src/lib/developmentTestArea.ts';
 
 const now = Date.parse('2026-12-19T12:00:00.000Z');
 const freshDriver = {
@@ -61,6 +70,13 @@ test('new ride eligibility requires online approved compliance and a fresh locat
   );
   assert.equal(canDriverReceiveNewRides(freshDriver, false, false, now), false);
   assert.equal(canDriverReceiveNewRides(freshDriver, true, true, now), false);
+});
+
+test('passenger-driver matching requires the same country and operating city', () => {
+  const passengerArea = { countryCode: 'US', cityId: 2 };
+  assert.equal(isSameOperatingArea(passengerArea, { countryCode: 'US', cityId: 2 }), true);
+  assert.equal(isSameOperatingArea(passengerArea, { countryCode: 'US', cityId: 3 }), false);
+  assert.equal(isSameOperatingArea(passengerArea, { countryCode: 'KI', cityId: 2 }), false);
 });
 
 test('GPS coordinates must be finite numbers within latitude and longitude bounds', () => {
@@ -139,6 +155,113 @@ test('configured polygon geofences remain authoritative over radius fallbacks', 
   };
   assert.equal(isInsideOperatingArea(2, 2, area), true);
   assert.equal(isInsideOperatingArea(0, 0, area), false);
+});
+
+test('Utah test GPS points are in their configured operating areas and Tarawa remains separate', () => {
+  const pointsByArea = new Map([
+    ['Provo', { lat: 40.2338, lng: -111.6585 }],
+    ['Orem', { lat: 40.2969, lng: -111.6946 }],
+    ['Utah County', { lat: 40.2338, lng: -111.6585 }],
+    ['Salt Lake City', { lat: 40.7608, lng: -111.891 }],
+  ]);
+  for (const [name, point] of pointsByArea) {
+    const area = UTAH_TEST_OPERATING_AREAS.find((item) => item.name === name);
+    assert.ok(area);
+    assert.equal(isInsideOperatingArea(point.lat, point.lng, { ...area, geofencePolygon: area.geofencePolygon }), true);
+  }
+  const provo = UTAH_TEST_OPERATING_AREAS.find((item) => item.name === 'Provo');
+  assert.ok(provo);
+  assert.equal(isInsideOperatingArea(1.3291, 172.979, provo), false);
+});
+
+test('Utah area access requires development flags and an allowlisted test account', () => {
+  const enabledEnv = {
+    NODE_ENV: 'development',
+    ENABLE_UTAH_TEST_AREA: 'true',
+    ENABLE_DEVELOPMENT_TEST_PAYMENTS: 'true',
+    STRIPE_MODE: 'test',
+    DEVELOPMENT_TEST_ACCOUNT_UIDS: 'authorized-test-user',
+  };
+  assert.equal(isUtahTestAreaEnabled(enabledEnv), true);
+  assert.equal(canUseOperatingCountry('authorized-test-user', 'US', enabledEnv), true);
+  assert.equal(canUseOperatingCountry('ordinary-user', 'US', enabledEnv), false);
+  assert.equal(canUseOperatingCountry('ordinary-user', 'KI', enabledEnv), true);
+  assert.equal(isUtahTestAreaEnabled({ ...enabledEnv, NODE_ENV: 'production' }), false);
+  assert.equal(isUtahTestAreaEnabled({ ...enabledEnv, ENABLE_UTAH_TEST_AREA: 'false' }), false);
+  assert.equal(
+    isUtahTestAreaEnabled({ ...enabledEnv, DEVELOPMENT_TEST_ACCOUNT_UIDS: '' }),
+    false
+  );
+});
+
+test('Utah testing requires a separate PostgreSQL database with a test-suffixed name', () => {
+  const env = {
+    DATABASE_URL: 'postgresql://localhost:5432/tarawa_ride',
+    DEVELOPMENT_TEST_DATABASE_URL: 'postgresql://localhost:5432/tarawa_ride_development_test',
+  };
+  assert.equal(getDedicatedDevelopmentTestDatabaseUrl(env), env.DEVELOPMENT_TEST_DATABASE_URL);
+  assert.throws(
+    () => getDedicatedDevelopmentTestDatabaseUrl({
+      DATABASE_URL: env.DEVELOPMENT_TEST_DATABASE_URL,
+      DEVELOPMENT_TEST_DATABASE_URL: env.DEVELOPMENT_TEST_DATABASE_URL,
+    }),
+    /separate from DATABASE_URL/
+  );
+  assert.throws(
+    () => getDedicatedDevelopmentTestDatabaseUrl({
+      ...env,
+      DEVELOPMENT_TEST_DATABASE_URL: 'postgresql://localhost:5432/tarawa_ride',
+    }),
+    /must end in "_test" or "-test"/
+  );
+  assert.throws(
+    () => getDedicatedDevelopmentTestDatabaseUrl({
+      ...env,
+      SQL_HOST: 'localhost',
+      SQL_DB_NAME: 'tarawa_ride_development_test',
+      DEVELOPMENT_TEST_DATABASE_URL: 'postgresql://localhost:5432/tarawa_ride_development_test',
+    }),
+    /separate from the configured SQL database/
+  );
+});
+
+test('US phone validation accepts Utah test numbers without changing Kiribati rules', () => {
+  assert.equal(validatePhoneForCountry('+1 801 555 0123', 'US').valid, true);
+  assert.equal(validatePhoneForCountry('8015550123', 'US').valid, true);
+  assert.equal(validatePhoneForCountry('+686 7301 2345', 'US').valid, false);
+  assert.equal(validatePhoneForCountry('+686 7301 2345', 'KI').valid, true);
+});
+
+test('test payment mode never exposes a live Stripe publishable key', () => {
+  const keys = [
+    'STRIPE_MODE',
+    'STRIPE_SECRET_KEY',
+    'STRIPE_PUBLISHABLE_KEY',
+    'STRIPE_TEST_SECRET_KEY',
+    'STRIPE_TEST_PUBLISHABLE_KEY',
+    'VITE_STRIPE_TEST_PUBLISHABLE_KEY',
+    'VITE_STRIPE_PUBLISHABLE_KEY',
+  ];
+  const previous = new Map(keys.map((key) => [key, process.env[key]]));
+  try {
+    process.env.STRIPE_MODE = 'test';
+    process.env.STRIPE_SECRET_KEY = 'sk_live_never_use_in_test';
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_live_never_expose_in_test';
+    delete process.env.STRIPE_TEST_SECRET_KEY;
+    delete process.env.STRIPE_TEST_PUBLISHABLE_KEY;
+    delete process.env.VITE_STRIPE_TEST_PUBLISHABLE_KEY;
+    delete process.env.VITE_STRIPE_PUBLISHABLE_KEY;
+
+    const status = getPaymentProviderStatus();
+    assert.equal(status.publishableKey, null);
+    assert.equal(status.stripePublishableKeyPresent, false);
+    assert.equal(status.stripeSecretKeyMode, 'missing');
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
 
 test('development GPS simulation requires the backend development environment', () => {

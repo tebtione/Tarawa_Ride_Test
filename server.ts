@@ -60,12 +60,20 @@ import {
   canDriverReceiveNewRides,
   DRIVER_LOCATION_TIMEOUT_MS,
   isLocationFresh,
+  isSameOperatingArea,
   isValidDriverLocation,
 } from './src/lib/driverAvailability.ts';
 import { isDevelopmentLocationSimulationAllowed } from './src/lib/locationSimulation.ts';
 import { isInsideOperatingArea } from './src/lib/operatingArea.ts';
+import {
+  canUseOperatingCountry,
+  isAuthorizedDevelopmentTestAccount,
+  isUtahTestAreaEnabled,
+  UTAH_TEST_COUNTRY_CODE,
+} from './src/lib/developmentTestArea.ts';
 import { OFFLINE_GAZETTEER } from './src/data/offlineGazetteer.ts';
 import {
+  getCountryFormatSpec,
   validateLicenseForCountry,
   validatePhoneForCountry,
   validatePlateForCountry,
@@ -175,12 +183,13 @@ function isAdminWsClient(c: WsClient): boolean {
   return c.isAuthenticated && (c.role === 'owner' || c.role === 'admin');
 }
 
-function syncDriverWsAvailability(uid: string, isAvailable: boolean, cityId?: number) {
+function syncDriverWsAvailability(uid: string, isAvailable: boolean, cityId?: number, countryCode?: string) {
   for (const client of wsClients) {
     if (client.isAuthenticated && client.uid === uid) {
       client.isAvailableDriver = isAvailable;
       client.lastLocationHeartbeatAt = isAvailable ? Date.now() : undefined;
       client.cityId = cityId;
+      if (countryCode) client.countryCode = countryCode;
     }
   }
 }
@@ -229,6 +238,7 @@ function broadcastToParticipants(
   options: {
     includeAvailableDrivers?: boolean;
     rideCityId?: number;
+    rideCountryCode?: string;
     includeAdmins?: boolean;
   } = {}
 ) {
@@ -243,7 +253,8 @@ function broadcastToParticipants(
       c.isAvailableDriver &&
       c.lastLocationHeartbeatAt != null &&
       Date.now() - c.lastLocationHeartbeatAt < DRIVER_LOCATION_TIMEOUT_MS &&
-      (options.rideCityId == null || c.cityId === options.rideCityId)
+      (options.rideCityId == null || c.cityId === options.rideCityId) &&
+      (options.rideCountryCode == null || c.countryCode === options.rideCountryCode)
     ) {
       return true;
     }
@@ -287,18 +298,18 @@ function redactRidePinForDriver<T extends { pickupPin?: string; shareToken?: str
   return safeRide;
 }
 
-// Helper: Resolve a valid Kiribati operating area (falls back to first Kiribati city so missing/stale IDs never fail)
-async function resolveKiribatiCity(requestedCityId?: unknown) {
-  const kiCities = await db
+// Resolve an active city only within the requested, authorized market.
+async function resolveOperatingCity(countryCode: string, requestedCityId?: unknown) {
+  const activeCities = await db
     .select()
     .from(cities)
-    .where(eq(cities.countryCode, 'KI'));
+    .where(and(eq(cities.countryCode, countryCode), eq(cities.isActive, true)));
   const parsed = Number(requestedCityId);
   if (Number.isInteger(parsed) && parsed > 0) {
-    const exact = kiCities.find((c) => c.id === parsed);
+    const exact = activeCities.find((c) => c.id === parsed);
     if (exact) return exact;
   }
-  return kiCities[0] || null;
+  return activeCities[0] || null;
 }
 
 function isInsideOperatingCity(lat: number, lng: number, city: typeof cities.$inferSelect): boolean {
@@ -322,7 +333,7 @@ async function resolvePricingRule(params: {
   const [cats, rules, resolvedCity] = await Promise.all([
     db.select().from(vehicleCategories).where(eq(vehicleCategories.slug, params.vehicleCategorySlug)),
     db.select().from(commissionRules).where(eq(commissionRules.isActive, true)),
-    resolveKiribatiCity(params.cityId),
+    resolveOperatingCity(params.countryCode, params.cityId),
   ]);
 
   const cat = cats[0];
@@ -905,17 +916,151 @@ app.get('/api/public/catalog', async (_req, res) => {
   }
 });
 
-app.get('/api/passenger/available-drivers', requireAuth, async (_req: AuthRequest, res) => {
+app.get('/api/development/operating-area', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    if (
+      !process.env.VITE_ENABLE_UTAH_TEST_AREA ||
+      process.env.VITE_ENABLE_UTAH_TEST_AREA !== 'true' ||
+      !canUseOperatingCountry(req.dbUser!.uid, UTAH_TEST_COUNTRY_CODE)
+    ) {
+      return res.status(403).json({ enabled: false });
+    }
+
+    const [country] = await db
+      .select()
+      .from(countries)
+      .where(and(eq(countries.code, UTAH_TEST_COUNTRY_CODE), eq(countries.isActive, true)))
+      .limit(1);
+    const activeCities = await db
+      .select()
+      .from(cities)
+      .where(and(eq(cities.countryCode, UTAH_TEST_COUNTRY_CODE), eq(cities.isActive, true)));
+    const activeCommissionRules = await db
+      .select()
+      .from(commissionRules)
+      .where(and(eq(commissionRules.countryCode, UTAH_TEST_COUNTRY_CODE), eq(commissionRules.isActive, true)));
+    if (!country || activeCities.length === 0) {
+      return res.status(503).json({ enabled: false, error: 'Utah test areas are not seeded.' });
+    }
+
+    res.json({
+      enabled: true,
+      country,
+      cities: activeCities,
+      commissionRules: activeCommissionRules,
+      selectedCountryCode: req.dbUser!.countryCode,
+      selectedCityId: req.dbUser!.preferredCityId,
+    });
+  } catch (error) {
+    console.error('Development operating area lookup failed:', error);
+    res.status(500).json({ enabled: false, error: 'Unable to load development operating areas.' });
+  }
+});
+
+app.post('/api/development/operating-area', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    if (
+      process.env.VITE_ENABLE_UTAH_TEST_AREA !== 'true' ||
+      !isUtahTestAreaEnabled() ||
+      !isAuthorizedDevelopmentTestAccount(req.dbUser!.uid)
+    ) {
+      return res.status(403).json({ error: 'Utah development testing is not authorized for this account.' });
+    }
+
+    const countryCode = String(req.body?.countryCode || UTAH_TEST_COUNTRY_CODE).trim().toUpperCase();
+    const cityId = Number(req.body?.cityId);
+    if (!['KI', UTAH_TEST_COUNTRY_CODE].includes(countryCode) || !canUseOperatingCountry(req.dbUser!.uid, countryCode)) {
+      return res.status(403).json({ error: 'The selected operating area is not authorized for this account.' });
+    }
+    if (!Number.isInteger(cityId) || cityId <= 0) {
+      return res.status(400).json({ error: 'Select a valid operating city.' });
+    }
+    const [country] = await db
+      .select()
+      .from(countries)
+      .where(and(eq(countries.code, countryCode), eq(countries.isActive, true)))
+      .limit(1);
+    const [city] = await db
+      .select()
+      .from(cities)
+      .where(
+        and(
+          eq(cities.id, cityId),
+          eq(cities.countryCode, countryCode),
+          eq(cities.isActive, true)
+        )
+      )
+      .limit(1);
+    if (!country || !city) {
+      return res.status(403).json({ error: 'The selected operating area is not active.' });
+    }
+
+    const selection = await db.transaction(async (tx) => {
+      const [driver] = await tx
+        .select()
+        .from(drivers)
+        .where(eq(drivers.uid, req.dbUser!.uid))
+        .for('update')
+        .limit(1);
+      if (driver) {
+        const [activeRide] = await tx
+          .select({ id: rides.id })
+          .from(rides)
+          .where(
+            and(
+              eq(rides.driverUid, driver.uid),
+              inArray(rides.status, ['accepted', 'arriving', 'in_progress'])
+            )
+          )
+          .limit(1);
+        if (driver.isOnline || activeRide) return { error: true as const };
+        await tx
+          .update(drivers)
+          .set({ countryCode, cityId: city.id, updatedAt: new Date() })
+          .where(eq(drivers.id, driver.id));
+      }
+      const [updatedUser] = await tx
+        .update(users)
+        .set({
+          countryCode,
+          preferredCityId: city.id,
+          preferredCurrency: country.currencyCode,
+        })
+        .where(eq(users.uid, req.dbUser!.uid))
+        .returning();
+      return { driver, profile: updatedUser };
+    });
+    if ('error' in selection) {
+      return res.status(409).json({ error: 'Go offline and finish active trips before changing your operating area.' });
+    }
+    if (selection.driver) {
+      syncDriverWsAvailability(selection.driver.uid, false, city.id, countryCode);
+    }
+    res.json({ country, city, profile: selection.profile });
+  } catch (error) {
+    console.error('Development operating area selection failed:', error);
+    res.status(500).json({ error: 'Unable to select the development operating area.' });
+  }
+});
+
+app.get('/api/passenger/available-drivers', requireAuth, async (req: AuthRequest, res) => {
   try {
     await expireStaleDrivers();
+    const countryCode = req.dbUser!.countryCode || 'KI';
+    if (!canUseOperatingCountry(req.dbUser!.uid, countryCode)) {
+      return res.status(403).json({ error: 'Your account is not authorized for this operating area.' });
+    }
     const [activeCities, eligibleDrivers, activeRideRows] = await Promise.all([
-      db.select().from(cities).where(and(eq(cities.countryCode, 'KI'), eq(cities.isActive, true))),
+      db.select().from(cities).where(and(eq(cities.countryCode, countryCode), eq(cities.isActive, true))),
       db
         .select()
         .from(drivers)
         .where(
           and(
-            eq(drivers.countryCode, 'KI'),
+            eq(drivers.countryCode, countryCode),
+            ...(countryCode === UTAH_TEST_COUNTRY_CODE && req.dbUser!.preferredCityId
+              ? [eq(drivers.cityId, req.dbUser!.preferredCityId)]
+              : []),
             eq(drivers.isOnline, true),
             eq(drivers.verificationStatus, 'approved'),
             eq(drivers.backgroundCheckStatus, 'passed')
@@ -1849,7 +1994,10 @@ app.get('/api/maps/reverse-geocode', requireAuth, async (req: AuthRequest, res) 
   try {
     const lat = Number(req.query.lat);
     const lng = Number(req.query.lng);
-    const countryCode = 'KI';
+    const countryCode = req.dbUser!.countryCode || 'KI';
+    if (!canUseOperatingCountry(req.dbUser!.uid, countryCode)) {
+      return res.status(403).json({ error: 'Your account is not authorized for this operating area.' });
+    }
 
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
       return res.status(400).json({ error: 'Valid latitude and longitude coordinates are required.' });
@@ -1859,7 +2007,7 @@ app.get('/api/maps/reverse-geocode', requireAuth, async (req: AuthRequest, res) 
     const roundedLng = Math.round(lng * 100000) / 100000;
 
     // Compute closest known Kiribati landmarks so passenger can snap to a nearby destination
-    const nearbySpots = OFFLINE_GAZETTEER.map((place) => ({
+    const nearbySpots = OFFLINE_GAZETTEER.filter((place) => place.countryCode === countryCode).map((place) => ({
       id: place.id,
       name: place.name,
       address: `${place.name}, ${place.city}`,
@@ -1998,13 +2146,18 @@ app.post('/api/trial-feedback', requireAuth, async (req: AuthRequest, res) => {
 app.patch('/api/me/preferences', requireAuth, async (req: AuthRequest, res) => {
   try {
     const { countryCode, preferredLanguage, preferredCurrency, phone, fullName } = req.body;
-    const requestedCountry = countryCode ? String(countryCode).trim().toUpperCase() : 'KI';
-    if (requestedCountry !== 'KI') {
+    const requestedCountry = countryCode
+      ? String(countryCode).trim().toUpperCase()
+      : (req.dbUser!.countryCode || 'KI');
+    if (
+      requestedCountry !== (req.dbUser!.countryCode || 'KI') ||
+      !canUseOperatingCountry(req.dbUser!.uid, requestedCountry)
+    ) {
       return res.status(403).json({
-        error: 'Tarawa Ride operates exclusively in Kiribati.',
+        error: 'Use the authorized development area selector to change operating areas.',
       });
     }
-    const effectiveCountry = 'KI';
+    const effectiveCountry = requestedCountry;
     let formattedPhone: string | undefined;
 
     if (phone !== undefined && String(phone).trim() !== '') {
@@ -2125,6 +2278,8 @@ async function evaluatePassengerCompliance(userRow: typeof users.$inferSelect) {
 
   const user = freshUsers[0] || userRow;
   const countryCashAllowed = countryRows[0]?.cashAllowed ?? true;
+  const countryCode = user.countryCode || 'KI';
+  const countryName = countryRows[0]?.name || 'selected market';
   const hasFullName = Boolean(
     user.fullName && user.fullName.trim().length >= 2 && user.fullName.trim() !== 'Traveler'
   );
@@ -2133,12 +2288,19 @@ async function evaluatePassengerCompliance(userRow: typeof users.$inferSelect) {
 
   const defaultPaymentMethod = methods.find((m) => m.isDefault) || methods[0] || null;
   const hasLinkedCard = methods.length > 0;
+  const hasDevelopmentTestLedger =
+    countryCode === UTAH_TEST_COUNTRY_CODE &&
+    canUseOperatingCountry(user.uid, countryCode) &&
+    getPaymentProviderStatus().mode === 'pilot_ledger';
 
   const missingRequirements: string[] = [];
   if (!hasFullName) missingRequirements.push('Passenger full name');
-  if (!hasVerifiedPhone) missingRequirements.push('Verified Kiribati mobile number (+686)');
-  if (!hasLinkedCard && !countryCashAllowed) {
-    missingRequirements.push('Linked payment card (Visa, Mastercard, Amex, or ANZ Pacific)');
+  if (!hasVerifiedPhone) {
+    const format = getCountryFormatSpec(countryCode);
+    missingRequirements.push(`Verified ${countryName} mobile number (${format.dialCode})`);
+  }
+  if (!hasLinkedCard && !countryCashAllowed && !hasDevelopmentTestLedger) {
+    missingRequirements.push('Linked payment card for test-mode checkout');
   }
 
   return {
@@ -2154,7 +2316,7 @@ async function evaluatePassengerCompliance(userRow: typeof users.$inferSelect) {
       hasLinkedCard,
       cashAllowed: countryCashAllowed,
       defaultPaymentMethod,
-      isReadyToRide: hasFullName && hasVerifiedPhone && (hasLinkedCard || countryCashAllowed),
+      isReadyToRide: hasFullName && hasVerifiedPhone && (hasLinkedCard || countryCashAllowed || hasDevelopmentTestLedger),
       missingRequirements,
     },
   };
@@ -2751,21 +2913,32 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
       });
     }
 
-    const requestedCountryCode = String(countryCode || 'KI').trim().toUpperCase();
-    if (requestedCountryCode !== 'KI') {
+    const requestedCountryCode = String(countryCode || req.dbUser!.countryCode || 'KI').trim().toUpperCase();
+    if (
+      requestedCountryCode !== (req.dbUser!.countryCode || 'KI') ||
+      !canUseOperatingCountry(req.dbUser!.uid, requestedCountryCode)
+    ) {
       return res.status(403).json({
-        error: 'Tarawa Ride operates exclusively in Kiribati.',
+        error: 'Your account is not authorized to request rides in this operating area.',
+      });
+    }
+    if (
+      requestedCountryCode === UTAH_TEST_COUNTRY_CODE &&
+      Number(cityId) !== req.dbUser!.preferredCityId
+    ) {
+      return res.status(403).json({
+        error: 'Select the assigned Utah test city before creating a ride.',
       });
     }
     const countryRows = await db
       .select()
       .from(countries)
-      .where(eq(countries.code, 'KI'))
+      .where(and(eq(countries.code, requestedCountryCode), eq(countries.isActive, true)))
       .limit(1);
     const country = countryRows[0];
     if (!country || !country.isActive) {
       return res.status(403).json({
-        error: 'Tarawa Ride operates exclusively in Kiribati.',
+        error: 'The selected operating area is not active.',
       });
     }
     // Fast inline passenger phone sync so checkout never stalls on a separate pre-booking request
@@ -2786,8 +2959,7 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
     const passengerStatus = await evaluatePassengerCompliance(activeUser);
     if (!passengerStatus.compliance.isReadyToRide) {
       return res.status(403).json({
-        error:
-          'Please complete your passenger name and verified Kiribati mobile number before booking a ride.',
+        error: 'Complete your passenger name, verified phone number, and eligible test payment method before booking.',
         missingRequirements: passengerStatus.compliance.missingRequirements,
         compliance: passengerStatus.compliance,
       });
@@ -2824,9 +2996,15 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
         if (country.cashAllowed) {
           isCashPayment = true;
           resolvedPaymentLabel = `Cash (${country.currencyCode})`;
+        } else if (
+          country.code === UTAH_TEST_COUNTRY_CODE &&
+          canUseOperatingCountry(activeUser.uid, country.code) &&
+          getPaymentProviderStatus().mode === 'pilot_ledger'
+        ) {
+          resolvedPaymentLabel = 'Development Test Ledger';
         } else {
           return res.status(403).json({
-            error: 'Link a Credit/Debit Card or ANZ Pacific card before booking a ride.',
+            error: 'Add a payment method configured for Stripe test mode before booking a ride.',
           });
         }
       } else {
@@ -2860,9 +3038,9 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
         ? Math.round(parsedClientDur)
         : Math.max(4, Math.round((computedDistance / 34) * 60));
 
-    const resolvedCity = await resolveKiribatiCity(cityId);
+    const resolvedCity = await resolveOperatingCity(country.code, cityId);
     const effectiveCityId = resolvedCity?.id ?? 0;
-    if (developmentSimulation === true) {
+    if (country.code === UTAH_TEST_COUNTRY_CODE || developmentSimulation === true) {
       const [activeCity] = await db
         .select()
         .from(cities)
@@ -2874,9 +3052,16 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
           )
         )
         .limit(1);
-      if (!activeCity || !isInsideOperatingCity(pLat, pLng, activeCity)) {
+      if (
+        !activeCity ||
+        !isInsideOperatingCity(pLat, pLng, activeCity) ||
+        (country.code === UTAH_TEST_COUNTRY_CODE && !isInsideOperatingCity(dLat, dLng, activeCity))
+      ) {
         return res.status(403).json({
-          error: 'The simulated pickup must be inside the selected active operating area.',
+          error:
+            country.code === UTAH_TEST_COUNTRY_CODE
+              ? 'Pickup and destination must both be inside the selected active Utah test area.'
+              : 'The simulated pickup must be inside the selected active operating area.',
         });
       }
     }
@@ -3058,6 +3243,7 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
     broadcastToParticipants('ride:created', redactRidePinForDriver(ride), [ride.passengerUid], {
       includeAvailableDrivers: true,
       rideCityId: ride.cityId,
+      rideCountryCode: ride.countryCode,
       includeAdmins: true,
     });
     res.status(201).json({ ride, paymentReceipt });
@@ -3341,6 +3527,7 @@ app.post('/api/rides/:id/cancel', requireAuth, async (req: AuthRequest, res) => 
       {
         includeAvailableDrivers: ride.status === 'requested',
         rideCityId: ride.cityId,
+        rideCountryCode: ride.countryCode,
         includeAdmins: true,
       }
     );
@@ -3474,6 +3661,9 @@ app.post('/api/safety/incidents', requireAuth, async (req: AuthRequest, res) => 
 app.get('/api/driver/workspace', requireAuth, async (req: AuthRequest, res) => {
   try {
     await expireStaleDrivers();
+    const assignedCountry = req.dbUser!.countryCode || 'KI';
+    const operatingCountry =
+      canUseOperatingCountry(req.dbUser!.uid, assignedCountry) ? assignedCountry : 'KI';
     const [driverRows, openRequestsRaw, myTripsRaw, myPayouts, myDocuments, activeCountryRows, activeCityRows] = await Promise.all([
       db.select().from(drivers).where(eq(drivers.uid, req.dbUser!.uid)).limit(1),
       db.select().from(rides).where(eq(rides.status, 'requested')).orderBy(desc(rides.createdAt)).limit(30),
@@ -3481,7 +3671,7 @@ app.get('/api/driver/workspace', requireAuth, async (req: AuthRequest, res) => {
       db.select().from(payoutRequests).where(eq(payoutRequests.driverUid, req.dbUser!.uid)).orderBy(desc(payoutRequests.requestedAt)).limit(15),
       db.select().from(driverDocuments).where(eq(driverDocuments.driverUid, req.dbUser!.uid)).orderBy(desc(driverDocuments.uploadedAt)),
       db.select().from(countries).where(eq(countries.isActive, true)),
-      db.select().from(cities).where(and(eq(cities.countryCode, 'KI'), eq(cities.isActive, true))),
+      db.select().from(cities).where(and(eq(cities.countryCode, operatingCountry), eq(cities.isActive, true))),
     ]);
 
     const activeCountryCodes = new Set(activeCountryRows.map((c) => c.code));
@@ -3513,6 +3703,7 @@ app.get('/api/driver/workspace', requireAuth, async (req: AuthRequest, res) => {
           .filter(
             (r) =>
               activeCountryCodes.has(r.countryCode) &&
+              (!driver || r.countryCode === driver.countryCode) &&
               (isAdminOrOwner || (driver && r.cityId === driver.cityId))
           )
           .map((r) => {
@@ -3571,15 +3762,22 @@ app.post('/api/driver/register', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const effectiveCountry = String(countryCode || 'KI').trim().toUpperCase();
-    if (effectiveCountry !== 'KI') {
+    if (
+      effectiveCountry !== (req.dbUser!.countryCode || 'KI') ||
+      !canUseOperatingCountry(req.dbUser!.uid, effectiveCountry)
+    ) {
       return res.status(403).json({
-        error: 'Driver onboarding is exclusively available in Kiribati.',
+        error: 'Driver onboarding is not authorized for the selected operating area.',
       });
     }
-    const cRows = await db.select().from(countries).where(eq(countries.code, 'KI')).limit(1);
+    const cRows = await db
+      .select()
+      .from(countries)
+      .where(and(eq(countries.code, effectiveCountry), eq(countries.isActive, true)))
+      .limit(1);
     if (!cRows[0] || !cRows[0].isActive) {
       return res.status(403).json({
-        error: 'Driver onboarding is exclusively available in Kiribati.',
+        error: 'Driver onboarding is not available in the selected operating area.',
       });
     }
 
@@ -3618,8 +3816,19 @@ app.post('/api/driver/register', requireAuth, async (req: AuthRequest, res) => {
       });
     }
 
-    const city = await resolveKiribatiCity(cityId);
+    const city = await resolveOperatingCity(effectiveCountry, cityId);
+    if (!city) {
+      return res.status(403).json({ error: 'Select an active city in your assigned operating area.' });
+    }
     const resolvedCityId = city?.id ?? 0;
+    await db
+      .update(users)
+      .set({
+        countryCode: effectiveCountry,
+        preferredCityId: resolvedCityId,
+        preferredCurrency: cRows[0].currencyCode,
+      })
+      .where(eq(users.uid, req.dbUser!.uid));
 
     const existing = await db.select().from(drivers).where(eq(drivers.uid, req.dbUser!.uid)).limit(1);
     if (existing.length > 0) {
@@ -3727,6 +3936,16 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
     }
 
     if (targetOnline) {
+      if (
+        !driverCheck.driver ||
+        driverCheck.driver.countryCode !== (req.dbUser!.countryCode || 'KI') ||
+        !canUseOperatingCountry(req.dbUser!.uid, driverCheck.driver.countryCode)
+      ) {
+        return res.status(403).json({
+          error: 'Your account is not authorized to use its assigned operating area.',
+          compliance: driverCheck.compliance,
+        });
+      }
       if (!driverCheck.compliance.isReadyToDrive) {
         return res.status(403).json({
           error: `Online access requires admin approval, a passed background check, all ${reqDocCount} verified legal/safety documents, and the safety checklist.`,
@@ -3808,12 +4027,15 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
           )
           .limit(1);
         if (!city) {
-          return { error: 'Your operating city is not active.', status: 403 as const };
+          return {
+            error: `Assigned operating area ${lockedDriver.countryCode}/${lockedDriver.cityId} is not active.`,
+            status: 403 as const,
+          };
         }
         location = { lat: payload.lat as number, lng: payload.lng as number };
         if (!isInsideOperatingCity(location.lat, location.lng, city)) {
           return {
-            error: 'Your current location is outside your active Tarawa Ride operating area.',
+            error: `GPS validation failed for ${city.name}, ${lockedDriver.countryCode}. Current GPS: ${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}. Assigned operating area: ${lockedDriver.countryCode}/${city.name}.`,
             status: 403 as const,
           };
         }
@@ -3858,7 +4080,7 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
       return res.status(404).json({ error: 'Driver profile not found.' });
     }
 
-    syncDriverWsAvailability(req.dbUser!.uid, updatedDriver.isOnline, updatedDriver.cityId);
+    syncDriverWsAvailability(req.dbUser!.uid, updatedDriver.isOnline, updatedDriver.cityId, updatedDriver.countryCode);
     broadcastEvent(
       'driver:location',
       updatedDriver.isOnline
@@ -3888,7 +4110,7 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
             isOnline: false,
             lastAvailabilityAt: updatedDriver.lastAvailabilityAt,
           },
-      (c) => c.isAuthenticated
+      (c) => c.isAuthenticated && (c.countryCode === updatedDriver.countryCode || isAdminWsClient(c))
     );
     broadcastEvent('catalog:updated', { reason: 'driver_availability_changed' });
     res.json({ driver: updatedDriver, compliance: driverCheck.compliance });
@@ -3947,6 +4169,12 @@ app.post('/api/driver/location', requireAuth, async (req: AuthRequest, res) => {
         .for('update')
         .limit(1);
       if (!existing) return { error: 'Driver profile not found.', status: 404 as const };
+      if (
+        existing.countryCode !== (req.dbUser!.countryCode || 'KI') ||
+        !canUseOperatingCountry(req.dbUser!.uid, existing.countryCode)
+      ) {
+        return { error: 'Your account is not authorized to use its assigned operating area.', status: 403 as const };
+      }
 
       const activeRides = await tx
         .select({ id: rides.id, passengerUid: rides.passengerUid })
@@ -3976,7 +4204,7 @@ app.post('/api/driver/location', requireAuth, async (req: AuthRequest, res) => {
         )
         .limit(1);
       const location = { lat: payload.lat as number, lng: payload.lng as number };
-      if (!location) {
+      if (!city) {
         return { error: 'Your operating city is not active.', status: 403 as const };
       }
 
@@ -4005,6 +4233,8 @@ app.post('/api/driver/location', requireAuth, async (req: AuthRequest, res) => {
         driver: updated,
         activePassengerUids: activeRides.map((ride) => ride.passengerUid),
         becameOffline: existing.isOnline && !mayRemainOnline,
+        locationOutsideArea: !insideArea,
+        operatingCityName: city.name,
       };
     });
 
@@ -4012,7 +4242,7 @@ app.post('/api/driver/location', requireAuth, async (req: AuthRequest, res) => {
       return res.status(result.status || 500).json({ error: result.error });
     }
     const updatedDriver = result.driver;
-    syncDriverWsAvailability(updatedDriver.uid, updatedDriver.isOnline, updatedDriver.cityId);
+    syncDriverWsAvailability(updatedDriver.uid, updatedDriver.isOnline, updatedDriver.cityId, updatedDriver.countryCode);
     const locationEvent = {
       uid: updatedDriver.uid,
       fullName: updatedDriver.fullName,
@@ -4035,7 +4265,13 @@ app.post('/api/driver/location', requireAuth, async (req: AuthRequest, res) => {
       lastAvailabilityAt: updatedDriver.lastAvailabilityAt,
     };
     if (updatedDriver.isOnline) {
-      broadcastEvent('driver:location', locationEvent, (client) => client.isAuthenticated);
+      broadcastEvent(
+        'driver:location',
+        locationEvent,
+        (client) =>
+          client.isAuthenticated &&
+          (client.countryCode === updatedDriver.countryCode || isAdminWsClient(client))
+      );
     } else if (result.activePassengerUids.length > 0) {
       broadcastToParticipants(
         'driver:location',
@@ -4053,6 +4289,12 @@ app.post('/api/driver/location', requireAuth, async (req: AuthRequest, res) => {
         },
         (client) => client.isAuthenticated
       );
+    }
+    if (result.locationOutsideArea && result.becameOffline) {
+      return res.json({
+        driver: updatedDriver,
+        warning: `GPS validation failed for ${result.operatingCityName}, ${updatedDriver.countryCode}. Current GPS: ${updatedDriver.currentLat.toFixed(5)}, ${updatedDriver.currentLng.toFixed(5)}. Driver was set offline.`,
+      });
     }
     if (result.becameOffline) {
       broadcastEvent('catalog:updated', { reason: 'driver_left_operating_area' });
@@ -4077,6 +4319,14 @@ app.post('/api/driver/rides/:id/accept', requireAuth, async (req: AuthRequest, r
     }
     const driverCheck = await evaluateDriverCompliance(req.dbUser!.uid);
     const driver = driverCheck.driver;
+
+    if (
+      driver &&
+      (driver.countryCode !== (req.dbUser!.countryCode || 'KI') ||
+        !canUseOperatingCountry(req.dbUser!.uid, driver.countryCode))
+    ) {
+      return res.status(403).json({ error: 'Your driver and passenger accounts must use the same authorized operating area.' });
+    }
 
     if (!driver || !driverCheck.compliance.isReadyToDrive) {
       return res.status(403).json({
@@ -4130,8 +4380,7 @@ app.post('/api/driver/rides/:id/accept', requireAuth, async (req: AuthRequest, r
         .limit(1);
       if (!existingRows[0]) return { error: 'Ride request is no longer available.', status: 409 as const };
       if (
-        existingRows[0].countryCode !== lockedDriver.countryCode ||
-        existingRows[0].cityId !== lockedDriver.cityId
+        !isSameOperatingArea(existingRows[0], lockedDriver)
       ) {
         return { error: 'This ride is outside your assigned operating area.', status: 403 as const };
       }
@@ -5512,7 +5761,7 @@ async function startServer() {
     },
   });
 
-  async function applyVerifiedWsIdentity(client: WsClient, token: string, countryCode?: string) {
+  async function applyVerifiedWsIdentity(client: WsClient, token: string) {
     try {
       const verified = await verifyAuthToken(token);
       if (!verified) {
@@ -5538,6 +5787,8 @@ async function startServer() {
       client.cityId = driver?.cityId;
       client.lastLocationHeartbeatAt = undefined;
       if (
+        driver?.countryCode === (verified.dbUser.countryCode || 'KI') &&
+        canUseOperatingCountry(verified.dbUser.uid, driver.countryCode) &&
         driver?.isOnline &&
         driver.verificationStatus === 'approved' &&
         driver.backgroundCheckStatus === 'passed' &&
@@ -5575,7 +5826,10 @@ async function startServer() {
           client.lastLocationHeartbeatAt = driver.lastLocationAt?.getTime();
         }
       }
-      client.countryCode = String(countryCode || verified.dbUser.countryCode || 'KI').slice(0, 8);
+      const verifiedCountryCode = verified.dbUser.countryCode || 'KI';
+      client.countryCode = canUseOperatingCountry(verified.dbUser.uid, verifiedCountryCode)
+        ? verifiedCountryCode
+        : 'KI';
       return true;
     } catch {
       client.isAuthenticated = false;
@@ -5606,12 +5860,10 @@ async function startServer() {
         if (msg.event === 'auth:identify') {
           const token = typeof msg.payload?.token === 'string' ? msg.payload.token : '';
           if (token) {
-            const ok = await applyVerifiedWsIdentity(client, token, msg.payload?.countryCode);
+            const ok = await applyVerifiedWsIdentity(client, token);
             if (!ok) {
               ws.send(JSON.stringify({ event: 'auth:error', payload: { error: 'Invalid socket token.' } }));
             }
-          } else if (client.isAuthenticated && msg.payload?.countryCode) {
-            client.countryCode = String(msg.payload.countryCode).slice(0, 8);
           }
         }
       } catch {

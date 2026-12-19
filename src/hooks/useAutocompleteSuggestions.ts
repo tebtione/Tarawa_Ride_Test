@@ -28,13 +28,14 @@ export function useGlobalPlaceSearch(
       return;
     }
 
-    // Always compute instant local/offline Kiribati Gazetteer matches first
+    // Always compute instant local/offline matches for the selected country first.
     const qLower = query.toLowerCase();
     const localMatches: SearchSuggestion[] = OFFLINE_GAZETTEER.filter(
       (p) =>
-        p.name.toLowerCase().includes(qLower) ||
-        p.address.toLowerCase().includes(qLower) ||
-        p.city.toLowerCase().includes(qLower)
+        p.countryCode === countryCode &&
+        (p.name.toLowerCase().includes(qLower) ||
+          p.address.toLowerCase().includes(qLower) ||
+          p.city.toLowerCase().includes(qLower))
     )
       .slice(0, 6)
       .map((p) => ({
@@ -70,7 +71,7 @@ export function useGlobalPlaceSearch(
         }
         const res = await AutocompleteSuggestion.fetchAutocompleteSuggestions({
           input: query,
-          includedRegionCodes: ['ki'],
+          includedRegionCodes: [countryCode.toLowerCase()],
           sessionToken: sessionTokenRef.current,
         });
         if (cancelled) return;

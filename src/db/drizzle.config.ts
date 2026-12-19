@@ -1,15 +1,29 @@
 import { defineConfig } from 'drizzle-kit';
 import * as dotenv from 'dotenv';
+import {
+  getDedicatedDevelopmentTestDatabaseUrl,
+  isUtahTestAreaEnabled,
+  isUtahTestAreaRequested,
+} from '../lib/developmentTestArea.ts';
 
 dotenv.config();
 
+const testAreaRequested = isUtahTestAreaRequested();
+if (testAreaRequested && !isUtahTestAreaEnabled()) {
+  throw new Error(
+    'Utah test area requires an authorized test UID, development test payments, and STRIPE_MODE=test.'
+  );
+}
 const sqlHost = (process.env.SQL_HOST || '').trim();
 const sqlDbName = (process.env.SQL_DB_NAME || '').trim();
 const adminUser = (process.env.SQL_ADMIN_USER || process.env.SQL_USER || '').trim();
 const adminPassword = (process.env.SQL_ADMIN_PASSWORD || process.env.SQL_PASSWORD || '').trim();
-const databaseUrl = (process.env.DATABASE_URL || '').trim();
+const databaseUrl = testAreaRequested
+  ? getDedicatedDevelopmentTestDatabaseUrl()
+  : (process.env.DATABASE_URL || '').trim();
 
-const useCloudSqlParts = Boolean(sqlHost && sqlDbName && adminUser && adminPassword);
+const useCloudSqlParts =
+  !testAreaRequested && Boolean(sqlHost && sqlDbName && adminUser && adminPassword);
 
 if (!useCloudSqlParts && !databaseUrl) {
   throw new Error(

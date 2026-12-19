@@ -1,6 +1,5 @@
 /**
- * Kiribati-only Phone, Driver License & Vehicle Registration Plate Validation and Formatting.
- * Shared across frontend forms and backend API endpoints for consistent Kiribati (+686) rules.
+ * Country-specific contact and vehicle identifier formatting for supported test markets.
  */
 
 export interface CountryFormatSpec {
@@ -40,8 +39,27 @@ const KIRIBATI_FORMAT: CountryFormatSpec = {
   phoneGroups: [4, 4],
 };
 
+const UNITED_STATES_FORMAT: CountryFormatSpec = {
+  code: 'US',
+  name: 'United States',
+  dialCode: '+1',
+  dialDigits: '1',
+  minNationalDigits: 10,
+  maxNationalDigits: 10,
+  phoneExample: '+1 801 555 0123',
+  phonePatternHint: 'United States +1 followed by 10 digits (e.g. +1 801 555 0123)',
+  licenseExample: 'UT-DL-1234567',
+  licenseHint: 'United States driver license ID (state-issued format, e.g. UT-DL-1234567)',
+  licenseRegex: /^[A-Z0-9][A-Z0-9\-\/ ]{3,18}[A-Z0-9]$/,
+  plateExample: 'UT 123ABC',
+  plateHint: 'United States vehicle plate (e.g. UT 123ABC)',
+  plateRegex: /^[A-Z0-9]{1,8}[-\s]?[A-Z0-9]{0,4}$/,
+  phoneGroups: [3, 3, 4],
+};
+
 export const COUNTRY_FORMATS: Record<string, CountryFormatSpec> = {
   KI: KIRIBATI_FORMAT,
+  US: UNITED_STATES_FORMAT,
 };
 
 export function getCountryFormatSpec(countryCode?: string): CountryFormatSpec {
@@ -68,7 +86,7 @@ function groupDigits(digits: string, groups: number[]): string {
 }
 
 /**
- * Formats an input phone string into Kiribati international display format (+686 XXXX XXXX).
+ * Formats an input phone string using the selected country's dial code and grouping.
  */
 export function formatPhoneForCountry(raw: string, countryCode = 'KI'): string {
   const spec = getCountryFormatSpec(countryCode);
@@ -79,10 +97,15 @@ export function formatPhoneForCountry(raw: string, countryCode = 'KI'): string {
   if (!digits) return '';
 
   let national = digits;
-  if (digits.startsWith(spec.dialDigits) && digits.length > spec.dialDigits.length) {
+  if (trimmed.startsWith('+') && digits.startsWith(spec.dialDigits)) {
     national = digits.slice(spec.dialDigits.length);
   } else if (trimmed.startsWith('00' + spec.dialDigits)) {
     national = digits.slice(2 + spec.dialDigits.length);
+  } else if (
+    digits.startsWith(spec.dialDigits) &&
+    digits.length === spec.maxNationalDigits + spec.dialDigits.length
+  ) {
+    national = digits.slice(spec.dialDigits.length);
   }
 
   national = national.slice(0, spec.maxNationalDigits);
@@ -98,7 +121,7 @@ export interface ValidationResult {
 }
 
 /**
- * Validates that a phone number complies with Kiribati (+686) length & dial-code rules.
+ * Validates that a phone number complies with the selected country's length and dial-code rules.
  */
 export function validatePhoneForCountry(
   raw: string,
@@ -128,7 +151,10 @@ export function validatePhoneForCountry(
       };
     }
     national = digits.slice(spec.dialDigits.length);
-  } else if (digits.startsWith(spec.dialDigits) && digits.length >= spec.dialDigits.length + spec.minNationalDigits) {
+  } else if (
+    digits.startsWith(spec.dialDigits) &&
+    digits.length === spec.maxNationalDigits + spec.dialDigits.length
+  ) {
     national = digits.slice(spec.dialDigits.length);
   }
 
@@ -139,7 +165,7 @@ export function validatePhoneForCountry(
         : `${spec.minNationalDigits}–${spec.maxNationalDigits}`;
     return {
       valid: false,
-      formatted: formatPhoneForCountry(trimmed, 'KI'),
+      formatted: formatPhoneForCountry(trimmed, countryCode),
       error: `${spec.name} (${spec.dialCode}) numbers require ${expectedLen} local digits (e.g. ${spec.phoneExample}).`,
       example: spec.phoneExample,
     };
@@ -148,7 +174,7 @@ export function validatePhoneForCountry(
   if (/^(\d)\1+$/.test(national)) {
     return {
       valid: false,
-      formatted: formatPhoneForCountry(trimmed, 'KI'),
+      formatted: formatPhoneForCountry(trimmed, countryCode),
       error: 'Enter a real phone number rather than repeated identical digits.',
       example: spec.phoneExample,
     };
@@ -156,12 +182,12 @@ export function validatePhoneForCountry(
 
   return {
     valid: true,
-    formatted: formatPhoneForCountry(trimmed, 'KI'),
+    formatted: formatPhoneForCountry(trimmed, countryCode),
     example: spec.phoneExample,
   };
 }
 
-export function formatLicenseForCountry(raw: string): string {
+export function formatLicenseForCountry(raw: string, _countryCode = 'KI'): string {
   return raw
     .toUpperCase()
     .replace(/[^A-Z0-9\-\/ ]/g, '')
@@ -174,7 +200,7 @@ export function validateLicenseForCountry(
   countryCode = 'KI'
 ): ValidationResult {
   const spec = getCountryFormatSpec(countryCode);
-  const formatted = formatLicenseForCountry(raw).trim();
+  const formatted = formatLicenseForCountry(raw, countryCode).trim();
   const compact = formatted.replace(/[\s\-\/]/g, '');
 
   if (compact.length < 4 || !spec.licenseRegex.test(formatted) || !/\d/.test(compact)) {
@@ -188,7 +214,7 @@ export function validateLicenseForCountry(
   return { valid: true, formatted, example: spec.licenseExample };
 }
 
-export function formatPlateForCountry(raw: string): string {
+export function formatPlateForCountry(raw: string, _countryCode = 'KI'): string {
   return raw
     .toUpperCase()
     .replace(/[^A-Z0-9\- ]/g, '')
@@ -201,7 +227,7 @@ export function validatePlateForCountry(
   countryCode = 'KI'
 ): ValidationResult {
   const spec = getCountryFormatSpec(countryCode);
-  const formatted = formatPlateForCountry(raw).trim();
+  const formatted = formatPlateForCountry(raw, countryCode).trim();
   const compact = formatted.replace(/[\s\-]/g, '');
 
   if (compact.length < 3 || !spec.plateRegex.test(formatted) || !/[A-Z0-9]/.test(compact)) {

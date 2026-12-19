@@ -77,7 +77,7 @@ function getStripePublishableKey(): string {
   ).trim();
 
   if (forced === 'test' || classifySecretKey(getStripeSecretKey()) === 'test') {
-    if (classifyPublishableKey(testPub) === 'test') return testPub;
+    return classifyPublishableKey(testPub) === 'test' ? testPub : '';
   }
 
   return primaryPub || testPub;

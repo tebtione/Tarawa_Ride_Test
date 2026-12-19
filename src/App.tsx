@@ -30,6 +30,8 @@ import {
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string) || '';
 const LOCATION_SIMULATION_CLIENT_ENABLED =
   import.meta.env.DEV && import.meta.env.VITE_ENABLE_DRIVER_LOCATION_SIMULATION === 'true';
+const UTAH_TEST_AREA_CLIENT_ENABLED =
+  import.meta.env.DEV && import.meta.env.VITE_ENABLE_UTAH_TEST_AREA === 'true';
 const GMP_QUOTA_STORAGE_KEY = 'meridian_gmp_quota_exceeded_at';
 const GMP_QUOTA_COOLDOWN_MS = 30 * 60 * 1000;
 const LOCATION_SIMULATION_STORAGE_KEY = 'tarawa_ride_development_gps_simulation';
@@ -187,6 +189,8 @@ function MeridianShell({
 
   const [catalog, setCatalog] = useState<CatalogState | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [utahTestAreaAvailable, setUtahTestAreaAvailable] = useState(false);
+  const [testAreaError, setTestAreaError] = useState<string | null>(null);
   const [locationSimulationSettings, setLocationSimulationSettings] =
     useState<LocationSimulationSettings>(readLocationSimulationSettings);
   const [selectedCountryCode, setSelectedCountryCode] = useState('KI');
@@ -317,6 +321,37 @@ function MeridianShell({
       const res = await fetch('/api/public/catalog');
       if (!res.ok) throw new Error('Unable to load regional configuration');
       const data: CatalogState = await res.json();
+      if (firebaseUser && UTAH_TEST_AREA_CLIENT_ENABLED) {
+        const areaRes = await authFetch('/api/development/operating-area');
+        if (areaRes.ok) {
+          const area = await areaRes.json();
+          if (area.enabled === true) {
+            data.countries = [...data.countries.filter((country) => country.code !== 'US'), area.country];
+            data.cities = [
+              ...data.cities.filter((city) => city.countryCode !== 'US'),
+              ...area.cities,
+            ];
+            data.commissionRules = [
+              ...data.commissionRules.filter((rule) => rule.countryCode !== 'US'),
+              ...(area.commissionRules || []),
+            ];
+            setUtahTestAreaAvailable(true);
+            if (area.selectedCountryCode === 'US') {
+              setSelectedCountryCode('US');
+              if (area.cities.some((city: CityConfig) => city.id === area.selectedCityId)) {
+                setSelectedCityId(area.selectedCityId);
+              }
+              else if (area.cities[0]) setSelectedCityId(area.cities[0].id);
+            }
+          } else {
+            setUtahTestAreaAvailable(false);
+          }
+        } else {
+          setUtahTestAreaAvailable(false);
+        }
+      } else {
+        setUtahTestAreaAvailable(false);
+      }
       if (firebaseUser) {
         const availabilityRes = await authFetch('/api/passenger/available-drivers');
         if (availabilityRes.ok) {
@@ -540,7 +575,40 @@ function MeridianShell({
     );
   }, [catalog, selectedCountry, selectedCityId]);
 
+  const handleSelectTestArea = useCallback(async (cityId: number, countryCode = 'US') => {
+    setTestAreaError(null);
+    try {
+      const response = await authFetch('/api/development/operating-area', {
+        method: 'POST',
+        body: JSON.stringify({ cityId, countryCode }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to select development operating area.');
+      setSelectedCountryCode(countryCode);
+      setSelectedCityId(result.city.id);
+      setCatalog((current) => current
+        ? {
+            ...current,
+            countries: current.countries.map((country) => country.code === countryCode ? result.country : country),
+          }
+        : current);
+      await loadCatalog();
+    } catch (error) {
+      setTestAreaError(error instanceof Error ? error.message : 'Unable to select development operating area.');
+    }
+  }, [authFetch, loadCatalog]);
+
   const handleSelectCountry = (code: string) => {
+    if (code === 'US' && utahTestAreaAvailable) {
+      const city = catalog?.cities.find((item) => item.countryCode === 'US');
+      if (city) void handleSelectTestArea(city.id);
+      return;
+    }
+    if (code === 'KI' && selectedCountryCode === 'US' && utahTestAreaAvailable) {
+      const city = catalog?.cities.find((item) => item.countryCode === 'KI');
+      if (city) void handleSelectTestArea(city.id, 'KI');
+      return;
+    }
     setSelectedCountryCode(code);
     const country = catalog?.countries.find((c) => c.code === code);
     const city = catalog?.cities.find((c) => c.countryCode === code);
@@ -550,6 +618,14 @@ function MeridianShell({
         quotaExceeded || country.mapProvider === 'osm_offline' ? 'osm_offline' : 'google'
       );
     }
+  };
+
+  const handleSelectCity = (cityId: number) => {
+    if (selectedCountryCode === 'US') {
+      void handleSelectTestArea(cityId);
+      return;
+    }
+    setSelectedCityId(cityId);
   };
 
   const handleToggleMapProvider = (next: 'google' | 'osm_offline') => {
@@ -841,6 +917,13 @@ function MeridianShell({
                   LOCATION_SIMULATION_CLIENT_ENABLED &&
                   catalog.developmentLocationSimulationEnabled === true
                 }
+                utahAreaAvailable={utahTestAreaAvailable}
+                actualGpsRequired={utahTestAreaAvailable && selectedCountryCode === 'US'}
+                activeCountryCode={selectedCountryCode}
+                cities={catalog.cities.filter((city) => city.countryCode === 'US')}
+                selectedCityId={selectedCountryCode === 'US' ? selectedCityId : 0}
+                areaError={testAreaError}
+                onSelectTestArea={handleSelectTestArea}
                 settings={locationSimulationSettings}
                 onChange={setLocationSimulationSettings}
               />
@@ -867,7 +950,7 @@ function MeridianShell({
                 lowBandwidth={lowBandwidth}
                 hasGoogleKey={hasGoogleKey}
                 onSelectCountry={handleSelectCountry}
-                onSelectCity={setSelectedCityId}
+                onSelectCity={handleSelectCity}
                 onSelectLanguage={handleSelectLanguage}
                 onToggleMapProvider={handleToggleMapProvider}
                 onToggleLowBandwidth={() => setLowBandwidth((v) => !v)}
@@ -893,6 +976,9 @@ function MeridianShell({
               <DriverView
                 countries={catalog.countries}
                 cities={catalog.cities}
+                selectedCountryCode={selectedCountryCode}
+                selectedCityId={selectedCityId}
+                actualGpsRequired={utahTestAreaAvailable && selectedCountryCode === 'US'}
                 locationSimulationEnabled={
                   LOCATION_SIMULATION_CLIENT_ENABLED &&
                   catalog.developmentLocationSimulationEnabled === true
@@ -939,7 +1025,7 @@ function MeridianShell({
             isInstallable={isInstallable}
             isIOS={isIOS}
             onSelectCountry={handleSelectCountry}
-            onSelectCity={setSelectedCityId}
+            onSelectCity={handleSelectCity}
             onSelectLanguage={handleSelectLanguage}
             onToggleMapProvider={handleToggleMapProvider}
             onToggleLowBandwidth={() => setLowBandwidth((v) => !v)}
