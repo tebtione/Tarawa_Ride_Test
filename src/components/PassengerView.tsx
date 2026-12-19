@@ -44,6 +44,11 @@ import {
   validatePhoneForCountry,
 } from '../lib/countryFormats.ts';
 import { calculateFareBreakdown, formatMoney, haversineKm } from '../lib/pricing.ts';
+import {
+  isSimulatedLocationSelected,
+  LocationSimulationSettings,
+  resolveSimulatedLocation,
+} from '../lib/locationSimulation.ts';
 import { buildMobileSafeAppUrl, copyTextSafely, getPublicAppOrigin } from '../lib/publicUrl.ts';
 import {
   CityConfig,
@@ -74,6 +79,8 @@ interface PassengerViewProps {
   promos: PromoCampaign[];
   selectedCountry: CountryConfig;
   selectedCity: CityConfig;
+  locationSimulationEnabled: boolean;
+  locationSimulationSettings: LocationSimulationSettings;
   language: string;
   mapProvider: 'google' | 'osm_offline';
   lowBandwidth: boolean;
@@ -100,6 +107,8 @@ export function PassengerView({
   promos,
   selectedCountry,
   selectedCity,
+  locationSimulationEnabled,
+  locationSimulationSettings,
   language,
   mapProvider,
   lowBandwidth,
@@ -112,6 +121,11 @@ export function PassengerView({
   onNavigateToAccount,
 }: PassengerViewProps) {
   const { firebaseUser, profile, authFetch, signInWithGoogle } = useAuth();
+  const developmentSimulation =
+    locationSimulationEnabled && isSimulatedLocationSelected(locationSimulationSettings);
+  const simulatedLocation = developmentSimulation
+    ? resolveSimulatedLocation(locationSimulationSettings)
+    : null;
 
   const [panelTab, setPanelTab] = useState<'book' | 'trips' | 'rewards' | 'support'>('book');
   const [serviceType, setServiceType] = useState<'ride' | 'scheduled' | 'corporate' | 'delivery'>('ride');
@@ -183,6 +197,7 @@ export function PassengerView({
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'active' | 'denied'>('idle');
   const manualPickupSetRef = useRef(false);
+  const wasSimulationActiveRef = useRef(false);
   const [passengerPhone, setPassengerPhone] = useState(profile?.phone || '');
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [phoneSavedMsg, setPhoneSavedMsg] = useState<string | null>(null);
@@ -241,8 +256,35 @@ export function PassengerView({
     setRouteMetrics(null);
   }, [selectedCity.id, selectedCity.name, selectedCity.centerLat, selectedCity.centerLng]);
 
-  // Passive live passenger GPS detection on load so nearby drivers & pickup react to real location
+  // Keep passenger pickup and nearby-driver reference aligned with the selected test GPS source.
   useEffect(() => {
+    if (developmentSimulation) {
+      wasSimulationActiveRef.current = true;
+      if (!simulatedLocation) {
+        setGpsStatus('denied');
+        setUserLocation(null);
+        manualPickupSetRef.current = false;
+        setPickup({
+          address: `${selectedCity.name} Central`,
+          lat: selectedCity.centerLat,
+          lng: selectedCity.centerLng,
+        });
+        setPickupQuery(`${selectedCity.name} Central`);
+        return;
+      }
+      const { lat, lng } = simulatedLocation;
+      const addr = `Simulated Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+      manualPickupSetRef.current = true;
+      setUserLocation({ lat, lng });
+      setGpsStatus('active');
+      setPickup({ address: addr, lat, lng });
+      setPickupQuery(addr);
+      return;
+    }
+    if (wasSimulationActiveRef.current) {
+      wasSimulationActiveRef.current = false;
+      manualPickupSetRef.current = false;
+    }
     if (!navigator.geolocation) return;
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
@@ -263,7 +305,14 @@ export function PassengerView({
       { enableHighAccuracy: true, maximumAge: 15000, timeout: 8000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, []);
+  }, [
+    developmentSimulation,
+    simulatedLocation?.lat,
+    simulatedLocation?.lng,
+    selectedCity.name,
+    selectedCity.centerLat,
+    selectedCity.centerLng,
+  ]);
 
   useEffect(() => {
     if (initialPointsToRedeem) {
@@ -458,6 +507,21 @@ export function PassengerView({
   }, [activeRide?.id, firebaseUser, authFetch]);
 
   const handleUseGps = () => {
+    if (developmentSimulation) {
+      if (!simulatedLocation) {
+        setFeedbackMsg('Enter valid simulated latitude and longitude coordinates.');
+        return;
+      }
+      const { lat, lng } = simulatedLocation;
+      const addr = `Simulated Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+      manualPickupSetRef.current = true;
+      setUserLocation({ lat, lng });
+      setGpsStatus('active');
+      setPickup({ address: addr, lat, lng });
+      setPickupQuery(addr);
+      setFeedbackMsg('Passenger pickup is using the simulated GPS location.');
+      return;
+    }
     if (!navigator.geolocation) {
       setFeedbackMsg('GPS is unavailable in this browser; click the map to pin pickup.');
       return;
@@ -811,6 +875,10 @@ export function PassengerView({
       mapSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
+    if (developmentSimulation && !simulatedLocation) {
+      setFeedbackMsg('Enter valid simulated latitude and longitude coordinates before booking.');
+      return;
+    }
     if (!adultAccompaniedConfirmed) {
       const msg =
         'Safety rule: Minor or young passengers are NOT permitted to ride alone and must be accompanied by an adult (18+). Confirm the safety checkbox to continue.';
@@ -875,6 +943,7 @@ export function PassengerView({
           pointsToRedeem: Math.min(pointsToRedeem, rewards?.balance ?? 0),
           scheduledFor: serviceType === 'scheduled' && scheduledAt ? scheduledAt : undefined,
           adultAccompaniedConfirmed: true,
+          ...(developmentSimulation ? { developmentSimulation: true } : {}),
         }),
       });
       const data = await res.json();

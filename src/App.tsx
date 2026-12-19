@@ -3,6 +3,7 @@ import { APIProvider } from '@vis.gl/react-google-maps';
 import { Activity, Car, Download, Home, Moon, Navigation, Smartphone, Sun, User, X } from 'lucide-react';
 import { AccountSubView, AccountView } from './components/AccountView.tsx';
 import { ActivitySubTab, ActivityView } from './components/ActivityView.tsx';
+import { DeveloperTestingSettings } from './components/DeveloperTestingSettings.tsx';
 import { DriverView } from './components/DriverView.tsx';
 import { LegalDocumentView, LegalPageKind } from './components/LegalPages.tsx';
 import { LoginGate } from './components/LoginGate.tsx';
@@ -12,6 +13,10 @@ import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { ThemeProvider, useTheme } from './context/ThemeContext.tsx';
 import { usePWAInstall } from './hooks/usePWAInstall.ts';
 import { t } from './i18n/translations.ts';
+import {
+  DEFAULT_LOCATION_SIMULATION_SETTINGS,
+  LocationSimulationSettings,
+} from './lib/locationSimulation.ts';
 import {
   CityConfig,
   CommissionRule,
@@ -23,8 +28,11 @@ import {
 } from './types/domain.ts';
 
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string) || '';
+const LOCATION_SIMULATION_CLIENT_ENABLED =
+  import.meta.env.DEV && import.meta.env.VITE_ENABLE_DRIVER_LOCATION_SIMULATION === 'true';
 const GMP_QUOTA_STORAGE_KEY = 'meridian_gmp_quota_exceeded_at';
 const GMP_QUOTA_COOLDOWN_MS = 30 * 60 * 1000;
+const LOCATION_SIMULATION_STORAGE_KEY = 'tarawa_ride_development_gps_simulation';
 
 function isStoredGmpQuotaExceeded(): boolean {
   if (typeof window === 'undefined') return false;
@@ -55,6 +63,26 @@ interface CatalogState {
   onlineDrivers: DriverRecord[];
   promos: PromoCampaign[];
   commissionRules: CommissionRule[];
+  developmentLocationSimulationEnabled?: boolean;
+}
+
+function readLocationSimulationSettings(): LocationSimulationSettings {
+  try {
+    const saved = window.localStorage.getItem(LOCATION_SIMULATION_STORAGE_KEY);
+    if (!saved) return DEFAULT_LOCATION_SIMULATION_SETTINGS;
+    const value = JSON.parse(saved) as Partial<LocationSimulationSettings>;
+    const validPlaces = ['actual', 'bairiki', 'betio', 'bikenibeu', 'custom'];
+    return {
+      enabled: value.enabled === true,
+      place: validPlaces.includes(String(value.place))
+        ? (value.place as LocationSimulationSettings['place'])
+        : DEFAULT_LOCATION_SIMULATION_SETTINGS.place,
+      customLat: typeof value.customLat === 'string' ? value.customLat : '',
+      customLng: typeof value.customLng === 'string' ? value.customLng : '',
+    };
+  } catch {
+    return DEFAULT_LOCATION_SIMULATION_SETTINGS;
+  }
 }
 
 function SharedTripModal({
@@ -159,6 +187,8 @@ function MeridianShell({
 
   const [catalog, setCatalog] = useState<CatalogState | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [locationSimulationSettings, setLocationSimulationSettings] =
+    useState<LocationSimulationSettings>(readLocationSimulationSettings);
   const [selectedCountryCode, setSelectedCountryCode] = useState('KI');
   const [selectedCityId, setSelectedCityId] = useState<number>(1);
   const [language, setLanguage] = useState<'en' | 'gil'>(() => {
@@ -333,6 +363,17 @@ function MeridianShell({
   useEffect(() => {
     loadCatalog();
   }, [loadCatalog]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        LOCATION_SIMULATION_STORAGE_KEY,
+        JSON.stringify(locationSimulationSettings)
+      );
+    } catch {
+      // Settings remain active for this app session if storage is unavailable.
+    }
+  }, [locationSimulationSettings]);
 
   useEffect(() => {
     if (wsEvent?.event === 'catalog:updated') {
@@ -795,6 +836,14 @@ function MeridianShell({
                   </button>
                 </div>
               </div>
+              <DeveloperTestingSettings
+                available={
+                  LOCATION_SIMULATION_CLIENT_ENABLED &&
+                  catalog.developmentLocationSimulationEnabled === true
+                }
+                settings={locationSimulationSettings}
+                onChange={setLocationSimulationSettings}
+              />
             </div>
 
             {homeMode === 'passenger' ? (
@@ -808,6 +857,11 @@ function MeridianShell({
                 promos={catalog.promos}
                 selectedCountry={selectedCountry}
                 selectedCity={selectedCity}
+                locationSimulationEnabled={
+                  LOCATION_SIMULATION_CLIENT_ENABLED &&
+                  catalog.developmentLocationSimulationEnabled === true
+                }
+                locationSimulationSettings={locationSimulationSettings}
                 language={language}
                 mapProvider={effectiveMapProvider}
                 lowBandwidth={lowBandwidth}
@@ -839,6 +893,11 @@ function MeridianShell({
               <DriverView
                 countries={catalog.countries}
                 cities={catalog.cities}
+                locationSimulationEnabled={
+                  LOCATION_SIMULATION_CLIENT_ENABLED &&
+                  catalog.developmentLocationSimulationEnabled === true
+                }
+                locationSimulationSettings={locationSimulationSettings}
                 categories={catalog.vehicleCategories}
                 hasGoogleKey={hasGoogleKey}
                 mapProvider={lowBandwidth ? 'osm_offline' : effectiveMapProvider}

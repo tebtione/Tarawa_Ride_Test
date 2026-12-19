@@ -33,6 +33,11 @@ import {
   validatePlateForCountry,
 } from '../lib/countryFormats.ts';
 import { isStaleAvailabilityUpdate } from '../lib/driverAvailability.ts';
+import {
+  isSimulatedLocationSelected,
+  LocationSimulationSettings,
+  resolveSimulatedLocation,
+} from '../lib/locationSimulation.ts';
 import { formatMoney, haversineKm } from '../lib/pricing.ts';
 import {
   CityConfig,
@@ -58,11 +63,10 @@ interface DriverViewProps {
   hasGoogleKey: boolean;
   mapProvider: 'google' | 'osm_offline';
   wsEvents: { event: string; payload: unknown; timestamp: number } | null;
+  locationSimulationEnabled: boolean;
+  locationSimulationSettings: LocationSimulationSettings;
   onDriverPresenceChange?: () => void;
 }
-
-const DEVELOPMENT_LOCATION_SIMULATION_ENABLED =
-  import.meta.env.DEV && import.meta.env.VITE_ENABLE_DRIVER_LOCATION_SIMULATION === 'true';
 
 function computeBearingDeg(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const toRad = (d: number) => (d * Math.PI) / 180;
@@ -82,9 +86,16 @@ export function DriverView({
   hasGoogleKey,
   mapProvider,
   wsEvents,
+  locationSimulationEnabled,
+  locationSimulationSettings,
   onDriverPresenceChange,
 }: DriverViewProps) {
   const { firebaseUser, profile, authFetch, signInWithGoogle, refreshProfile } = useAuth();
+  const developmentSimulation =
+    locationSimulationEnabled && isSimulatedLocationSelected(locationSimulationSettings);
+  const simulatedLocation = developmentSimulation
+    ? resolveSimulatedLocation(locationSimulationSettings)
+    : null;
 
   const [driver, setDriver] = useState<DriverRecord | null>(null);
   const [driverCompliance, setDriverCompliance] = useState<DriverComplianceStatus | null>(null);
@@ -102,7 +113,6 @@ export function DriverView({
   const [availabilityBusy, setAvailabilityBusy] = useState(false);
   const [availabilityConfirmed, setAvailabilityConfirmed] = useState(true);
   const availabilityBusyRef = useRef(false);
-  const [developmentSimulation, setDevelopmentSimulation] = useState(false);
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [acceptingRideId, setAcceptingRideId] = useState<number | null>(null);
   const [driverLiveCoords, setDriverLiveCoords] = useState<{ lat: number; lng: number; heading: number } | null>(null);
@@ -434,10 +444,14 @@ export function DriverView({
           }),
         })
           .then(async (res) => {
+            const data = await res.json().catch(() => ({}));
             if (!res.ok) {
-              const data = await res.json().catch(() => ({}));
               setStatusMsg(data.error || 'Location update was rejected by the server.');
               await loadWorkspace();
+            } else if (data.warning) {
+              setStatusMsg(data.warning);
+              await loadWorkspace();
+              onDriverPresenceChange?.();
             }
           })
           .catch(() => {
@@ -445,17 +459,19 @@ export function DriverView({
           });
       }
     },
-    [firebaseUser, authFetch, loadWorkspace]
+    [firebaseUser, authFetch, loadWorkspace, onDriverPresenceChange]
   );
 
   // Keep location updates alive for availability and active-trip tracking only.
   useEffect(() => {
     if ((!driver?.isOnline && !activeTrip) || simulatingDrive) return;
-    if (developmentSimulation && DEVELOPMENT_LOCATION_SIMULATION_ENABLED) {
-      const city = cities.find((item) => item.id === driver?.cityId);
-      if (!city) return;
+    if (developmentSimulation) {
+      if (!simulatedLocation) {
+        setStatusMsg('Enter valid simulated latitude and longitude coordinates.');
+        return;
+      }
       const updateSimulatedLocation = () => {
-        pushDriverLocation(city.centerLat, city.centerLng, 0, true, true);
+        pushDriverLocation(simulatedLocation.lat, simulatedLocation.lng, 0, true, true);
       };
       updateSimulatedLocation();
       const heartbeat = window.setInterval(updateSimulatedLocation, 30_000);
@@ -493,11 +509,11 @@ export function DriverView({
     };
   }, [
     driver?.isOnline,
-    driver?.cityId,
     activeTrip?.id,
     simulatingDrive,
     developmentSimulation,
-    cities,
+    simulatedLocation?.lat,
+    simulatedLocation?.lng,
     pushDriverLocation,
   ]);
 
@@ -519,7 +535,7 @@ export function DriverView({
       const remaining = haversineKm(startLat, startLng, targetLat, targetLng);
       if (remaining <= 0.08) {
         const heading = currentCoords?.heading ?? 0;
-        pushDriverLocation(targetLat, targetLng, heading, true);
+        pushDriverLocation(targetLat, targetLng, heading, true, developmentSimulation);
         setSimulatingDrive(false);
         setStatusMsg(
           currentTrip.status === 'in_progress'
@@ -534,11 +550,11 @@ export function DriverView({
       const nextLng = Math.round((startLng + (targetLng - startLng) * stepRatio) * 100000) / 100000;
       const heading = computeBearingDeg(startLat, startLng, nextLat, nextLng);
       const shouldPersist = Date.now() - lastLocationPersistAtRef.current >= 5_000;
-      pushDriverLocation(nextLat, nextLng, heading, shouldPersist);
+      pushDriverLocation(nextLat, nextLng, heading, shouldPersist, developmentSimulation);
     }, 1500);
 
     return () => clearInterval(timer);
-  }, [simulatingDrive, activeTrip?.id, driver?.uid, pushDriverLocation]);
+  }, [simulatingDrive, activeTrip?.id, driver?.uid, developmentSimulation, pushDriverLocation]);
 
   const handleSubmitOnboarding = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -739,13 +755,12 @@ export function DriverView({
     try {
       let location: { lat: number; lng: number; heading: number } | null = null;
       if (targetOnline) {
-        if (developmentSimulation && DEVELOPMENT_LOCATION_SIMULATION_ENABLED) {
-          const city = cities.find((item) => item.id === driver?.cityId);
-          if (!city) {
-            setStatusMsg('Your operating city is unavailable. Update your driver profile before going online.');
+        if (developmentSimulation) {
+          if (!simulatedLocation) {
+            setStatusMsg('Enter valid simulated latitude and longitude coordinates.');
             return;
           }
-          location = { lat: city.centerLat, lng: city.centerLng, heading: 0 };
+          location = { ...simulatedLocation, heading: 0 };
         } else {
           if (!navigator.geolocation) {
             setStatusMsg('Location access is required to go online. Use a device with GPS support.');
@@ -837,6 +852,24 @@ export function DriverView({
   };
 
   const handleSnapMyGps = () => {
+    if (developmentSimulation) {
+      if (!simulatedLocation) {
+        setStatusMsg('Enter valid simulated latitude and longitude coordinates.');
+        return;
+      }
+      pushDriverLocation(
+        simulatedLocation.lat,
+        simulatedLocation.lng,
+        0,
+        Boolean(driver?.isOnline || activeTrip),
+        true
+      );
+      loadWorkspace(simulatedLocation);
+      setStatusMsg(
+        `Simulated driver location set to ${simulatedLocation.lat.toFixed(5)}, ${simulatedLocation.lng.toFixed(5)}.`
+      );
+      return;
+    }
     if (!navigator.geolocation) {
       setStatusMsg('GPS is unavailable in this browser. Tap the map to set your driver position.');
       return;
@@ -1835,18 +1868,6 @@ export function DriverView({
               </span>
             </div>
             <div className="flex flex-col sm:items-end gap-2">
-              {DEVELOPMENT_LOCATION_SIMULATION_ENABLED && (
-                <label className="inline-flex min-h-9 items-center gap-2 text-[11px] font-medium text-amber-800 dark:text-amber-300">
-                  <input
-                    type="checkbox"
-                    checked={developmentSimulation}
-                    onChange={(event) => setDevelopmentSimulation(event.target.checked)}
-                    disabled={availabilityBusy || isOnline}
-                    className="accent-amber-600"
-                  />
-                  Development-only location simulation
-                </label>
-              )}
               <button
                 type="button"
                 role="switch"
@@ -2614,7 +2635,13 @@ export function DriverView({
               rideStatus={activeTrip?.status || selectedOpenRequest?.status}
               onMapPick={(lat, lng) => {
                 if (driver) {
-                  pushDriverLocation(lat, lng, currentDriverPos.heading, true);
+                  pushDriverLocation(
+                    lat,
+                    lng,
+                    currentDriverPos.heading,
+                    true,
+                    developmentSimulation
+                  );
                   loadWorkspace({ lat, lng });
                 }
               }}

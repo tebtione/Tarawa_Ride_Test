@@ -62,6 +62,8 @@ import {
   isLocationFresh,
   isValidDriverLocation,
 } from './src/lib/driverAvailability.ts';
+import { isDevelopmentLocationSimulationAllowed } from './src/lib/locationSimulation.ts';
+import { isInsideOperatingArea } from './src/lib/operatingArea.ts';
 import { OFFLINE_GAZETTEER } from './src/data/offlineGazetteer.ts';
 import {
   validateLicenseForCountry,
@@ -300,28 +302,13 @@ async function resolveKiribatiCity(requestedCityId?: unknown) {
 }
 
 function isInsideOperatingCity(lat: number, lng: number, city: typeof cities.$inferSelect): boolean {
-  const polygon = city.geofencePolygon;
-  if (polygon.length >= 3) {
-    let inside = false;
-    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-      const current = polygon[i];
-      const previous = polygon[j];
-      const crossesLatitude = (current.lat > lat) !== (previous.lat > lat);
-      const crossingLng =
-        ((previous.lng - current.lng) * (lat - current.lat)) /
-          (previous.lat - current.lat || Number.EPSILON) +
-        current.lng;
-      if (crossesLatitude && lng < crossingLng) inside = !inside;
-    }
-    return inside;
-  }
-  return haversineKm(lat, lng, city.centerLat, city.centerLng) <= city.radiusKm;
+  return isInsideOperatingArea(lat, lng, city);
 }
 
 function isDevelopmentLocationSimulationEnabled(): boolean {
-  return (
-    process.env.NODE_ENV !== 'production' &&
-    process.env.ENABLE_DRIVER_LOCATION_SIMULATION === 'true'
+  return isDevelopmentLocationSimulationAllowed(
+    process.env.NODE_ENV,
+    process.env.ENABLE_DRIVER_LOCATION_SIMULATION
   );
 }
 
@@ -910,6 +897,7 @@ app.get('/api/public/catalog', async (_req, res) => {
       onlineDrivers: [],
       promos: promoList.filter((p) => !p.countryCode || activeCountryCodes.has(p.countryCode)),
       commissionRules: ruleList.filter((r) => !r.countryCode || activeCountryCodes.has(r.countryCode)),
+      developmentLocationSimulationEnabled: isDevelopmentLocationSimulationEnabled(),
     });
   } catch (error) {
     console.error('Failed to load catalog:', error);
@@ -2716,6 +2704,7 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
       pointsToRedeem = 0,
       scheduledFor,
       adultAccompaniedConfirmed = false,
+      developmentSimulation,
     } = req.body;
 
     const pLat = Number(pickupLat);
@@ -2745,6 +2734,15 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
     }
     if (!['ride', 'scheduled', 'corporate', 'delivery'].includes(String(serviceType))) {
       return res.status(400).json({ error: 'Invalid service type selected.' });
+    }
+    if (
+      developmentSimulation !== undefined &&
+      typeof developmentSimulation !== 'boolean'
+    ) {
+      return res.status(400).json({ error: 'Development simulation must be a boolean value.' });
+    }
+    if (developmentSimulation === true && !isDevelopmentLocationSimulationEnabled()) {
+      return res.status(403).json({ error: 'Development location simulation is disabled on this server.' });
     }
     if (adultAccompaniedConfirmed !== true) {
       return res.status(400).json({
@@ -2864,6 +2862,24 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
 
     const resolvedCity = await resolveKiribatiCity(cityId);
     const effectiveCityId = resolvedCity?.id ?? 0;
+    if (developmentSimulation === true) {
+      const [activeCity] = await db
+        .select()
+        .from(cities)
+        .where(
+          and(
+            eq(cities.id, effectiveCityId),
+            eq(cities.countryCode, country.code),
+            eq(cities.isActive, true)
+          )
+        )
+        .limit(1);
+      if (!activeCity || !isInsideOperatingCity(pLat, pLng, activeCity)) {
+        return res.status(403).json({
+          error: 'The simulated pickup must be inside the selected active operating area.',
+        });
+      }
+    }
 
     const { rule } = await resolvePricingRule({
       countryCode: country.code,
@@ -3704,7 +3720,7 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
       });
     }
 
-    if (targetOnline && payload.developmentSimulation === true && !isDevelopmentLocationSimulationEnabled()) {
+    if (payload.developmentSimulation === true && !isDevelopmentLocationSimulationEnabled()) {
       return res.status(403).json({
         error: 'Development location simulation is disabled on this server.',
       });
@@ -3717,12 +3733,14 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
           compliance: driverCheck.compliance,
         });
       }
-      if (payload.developmentSimulation !== true) {
-        if (
-          !isValidDriverLocation(payload.lat, payload.lng)
-        ) {
-          return res.status(400).json({ error: 'Allow location access and provide valid GPS coordinates to go online.' });
-        }
+      if (
+        payload.developmentSimulation !== undefined &&
+        typeof payload.developmentSimulation !== 'boolean'
+      ) {
+        return res.status(400).json({ error: 'Development simulation must be a boolean value.' });
+      }
+      if (!isValidDriverLocation(payload.lat, payload.lng)) {
+        return res.status(400).json({ error: 'Allow location access and provide valid GPS coordinates to go online.' });
       }
     }
 
@@ -3792,10 +3810,7 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
         if (!city) {
           return { error: 'Your operating city is not active.', status: 403 as const };
         }
-        location =
-          payload.developmentSimulation === true
-            ? { lat: city.centerLat, lng: city.centerLng }
-            : { lat: payload.lat as number, lng: payload.lng as number };
+        location = { lat: payload.lat as number, lng: payload.lng as number };
         if (!isInsideOperatingCity(location.lat, location.lng, city)) {
           return {
             error: 'Your current location is outside your active Tarawa Ride operating area.',
@@ -3903,9 +3918,12 @@ app.post('/api/driver/location', requireAuth, async (req: AuthRequest, res) => {
       return res.status(403).json({ error: 'Development location simulation is disabled on this server.' });
     }
     if (
-      payload.developmentSimulation !== true &&
-      !isValidDriverLocation(payload.lat, payload.lng)
+      payload.developmentSimulation !== undefined &&
+      typeof payload.developmentSimulation !== 'boolean'
     ) {
+      return res.status(400).json({ error: 'Development simulation must be a boolean value.' });
+    }
+    if (!isValidDriverLocation(payload.lat, payload.lng)) {
       return res.status(400).json({ error: 'Valid latitude and longitude coordinates are required.' });
     }
     const numHeading = payload.heading === undefined ? 0 : payload.heading;
@@ -3957,12 +3975,7 @@ app.post('/api/driver/location', requireAuth, async (req: AuthRequest, res) => {
           )
         )
         .limit(1);
-      const location =
-        payload.developmentSimulation === true
-          ? city
-            ? { lat: city.centerLat, lng: city.centerLng }
-            : null
-          : { lat: payload.lat as number, lng: payload.lng as number };
+      const location = { lat: payload.lat as number, lng: payload.lng as number };
       if (!location) {
         return { error: 'Your operating city is not active.', status: 403 as const };
       }

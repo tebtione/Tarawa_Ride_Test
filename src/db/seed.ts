@@ -9,6 +9,7 @@ import {
   vehicleCategories,
 } from './schema.ts';
 import { and, eq, isNull, ne } from 'drizzle-orm';
+import { TARAWA_OPERATING_CITIES } from '../data/tarawaOperatingAreas.ts';
 
 const KIRIBATI_COUNTRY = {
   code: 'KI',
@@ -27,36 +28,6 @@ const KIRIBATI_COUNTRY = {
   emergencyNumber: '192',
   isActive: true,
 };
-
-const KIRIBATI_CITIES = [
-  {
-    countryCode: 'KI',
-    name: 'South Tarawa',
-    centerLat: 1.3291,
-    centerLng: 172.979,
-    radiusKm: 35,
-    timezone: 'Pacific/Tarawa',
-    surgeMultiplier: 1.0,
-  },
-  {
-    countryCode: 'KI',
-    name: 'Betio',
-    centerLat: 1.3578,
-    centerLng: 172.9211,
-    radiusKm: 18,
-    timezone: 'Pacific/Tarawa',
-    surgeMultiplier: 1.0,
-  },
-  {
-    countryCode: 'KI',
-    name: 'Bikenibeu / Bonriki',
-    centerLat: 1.3679,
-    centerLng: 173.1242,
-    radiusKm: 24,
-    timezone: 'Pacific/Tarawa',
-    surgeMultiplier: 1.0,
-  },
-];
 
 let seededPromise: Promise<void> | null = null;
 
@@ -87,7 +58,7 @@ async function ensureKiribatiSetup() {
     .from(cities)
     .where(eq(cities.countryCode, 'KI'));
   const existingNames = new Set(existingKiCities.map((c) => c.name));
-  const missingCities = KIRIBATI_CITIES.filter((c) => !existingNames.has(c.name));
+  const missingCities = TARAWA_OPERATING_CITIES.filter((c) => !existingNames.has(c.name));
   if (missingCities.length > 0) {
     await db.insert(cities).values(missingCities);
   }
@@ -168,7 +139,7 @@ export async function runSeed() {
   // 2. Kiribati operating areas
   const insertedCities = await db
     .insert(cities)
-    .values(KIRIBATI_CITIES)
+    .values(TARAWA_OPERATING_CITIES)
     .returning();
   const southTarawa = insertedCities[0];
 
