@@ -1,0 +1,60 @@
+export const DRIVER_LOCATION_TIMEOUT_MS = 90_000;
+
+export interface DriverAvailabilityEligibility {
+  isOnline: boolean;
+  verificationStatus: string;
+  backgroundCheckStatus: string;
+  lastLocationAt: Date | null | undefined;
+}
+
+export function isLocationFresh(
+  lastLocationAt: Date | null | undefined,
+  now = Date.now()
+): boolean {
+  if (!lastLocationAt || !Number.isFinite(lastLocationAt.getTime())) return false;
+  const ageMs = now - lastLocationAt.getTime();
+  return ageMs >= 0 && ageMs < DRIVER_LOCATION_TIMEOUT_MS;
+}
+
+export function canDriverGoOnline(
+  verificationStatus: string,
+  backgroundCheckStatus: string,
+  complianceReady: boolean
+): boolean {
+  return (
+    verificationStatus === 'approved' &&
+    backgroundCheckStatus === 'passed' &&
+    complianceReady
+  );
+}
+
+export function canDriverReceiveNewRides(
+  driver: DriverAvailabilityEligibility,
+  complianceReady: boolean,
+  hasActiveRide: boolean,
+  now = Date.now()
+): boolean {
+  return (
+    driver.isOnline &&
+    canDriverGoOnline(
+      driver.verificationStatus,
+      driver.backgroundCheckStatus,
+      complianceReady
+    ) &&
+    !hasActiveRide &&
+    isLocationFresh(driver.lastLocationAt, now)
+  );
+}
+
+export function isValidDriverLocation(lat: unknown, lng: unknown): boolean {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}

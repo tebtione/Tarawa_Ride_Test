@@ -55,6 +55,13 @@ import {
   verifyStripeWebhookSignature,
 } from './src/lib/payments.ts';
 import { calculateFareBreakdown, haversineKm } from './src/lib/pricing.ts';
+import {
+  canDriverGoOnline,
+  canDriverReceiveNewRides,
+  DRIVER_LOCATION_TIMEOUT_MS,
+  isLocationFresh,
+  isValidDriverLocation,
+} from './src/lib/driverAvailability.ts';
 import { OFFLINE_GAZETTEER } from './src/data/offlineGazetteer.ts';
 import {
   validateLicenseForCountry,
@@ -68,7 +75,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const SERVER_STARTED_AT = Date.now();
-const DRIVER_LOCATION_TIMEOUT_MS = 90_000;
 const serverMetrics = {
   totalApiRequests: 0,
   totalApiErrors: 0,
@@ -286,14 +292,6 @@ async function resolveKiribatiCity(requestedCityId?: unknown) {
     if (exact) return exact;
   }
   return kiCities[0] || null;
-}
-
-function isLocationFresh(lastLocationAt: Date | null | undefined, now = Date.now()): boolean {
-  return Boolean(
-    lastLocationAt &&
-      Number.isFinite(lastLocationAt.getTime()) &&
-      now - lastLocationAt.getTime() < DRIVER_LOCATION_TIMEOUT_MS
-  );
 }
 
 function isInsideOperatingCity(lat: number, lng: number, city: typeof cities.$inferSelect): boolean {
@@ -942,16 +940,17 @@ app.get('/api/passenger/available-drivers', requireAuth, async (_req: AuthReques
     const eligible = await Promise.all(
       eligibleDrivers.map(async (driver) => {
         const city = activeCities.find((item) => item.id === driver.cityId);
-        if (
-         busyDriverUids.has(driver.uid) ||
-          !isLocationFresh(driver.lastLocationAt) ||
-          !city ||
-          !isInsideOperatingCity(driver.currentLat, driver.currentLng, city)
-        ) {
+        if (!city || !isInsideOperatingCity(driver.currentLat, driver.currentLng, city)) {
           return null;
         }
         const compliance = await evaluateDriverCompliance(driver.uid);
-        return compliance.compliance.isReadyToDrive ? driver : null;
+        return canDriverReceiveNewRides(
+          driver,
+          compliance.compliance.isReadyToDrive,
+          busyDriverUids.has(driver.uid)
+        )
+          ? driver
+          : null;
       })
     );
     const availableDrivers = eligible.filter(
@@ -3471,14 +3470,13 @@ app.get('/api/driver/workspace', requireAuth, async (req: AuthRequest, res) => {
       isAdminOrOwner ||
       Boolean(
         driver &&
-          driver.isOnline &&
-          isLocationFresh(driver.lastLocationAt) &&
+          canDriverReceiveNewRides(
+            driver,
+            driverCompliance.compliance.isReadyToDrive,
+            myTripsRaw.some((ride) => ['accepted', 'arriving', 'in_progress'].includes(ride.status))
+          ) &&
           driverCity &&
-          isInsideOperatingCity(driver.currentLat, driver.currentLng, driverCity) &&
-          !myTripsRaw.some((ride) => ['accepted', 'arriving', 'in_progress'].includes(ride.status)) &&
-          driver.verificationStatus === 'approved' &&
-          driver.backgroundCheckStatus === 'passed' &&
-          driverCompliance.compliance.isReadyToDrive
+          isInsideOperatingCity(driver.currentLat, driver.currentLng, driverCity)
       );
 
     const qLat = driver?.currentLat ?? null;
@@ -3709,14 +3707,7 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
       }
       if (payload.developmentSimulation !== true) {
         if (
-          typeof payload.lat !== 'number' ||
-          typeof payload.lng !== 'number' ||
-          !Number.isFinite(payload.lat) ||
-          !Number.isFinite(payload.lng) ||
-          payload.lat < -90 ||
-          payload.lat > 90 ||
-          payload.lng < -180 ||
-          payload.lng > 180
+          !isValidDriverLocation(payload.lat, payload.lng)
         ) {
           return res.status(400).json({ error: 'Allow location access and provide valid GPS coordinates to go online.' });
         }
@@ -3764,9 +3755,11 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
           };
         }
         if (
-          lockedDriver.verificationStatus !== 'approved' ||
-          lockedDriver.backgroundCheckStatus !== 'passed' ||
-          !transactionCompliance.compliance.isReadyToDrive
+          !canDriverGoOnline(
+            lockedDriver.verificationStatus,
+            lockedDriver.backgroundCheckStatus,
+            transactionCompliance.compliance.isReadyToDrive
+          )
         ) {
           return {
             error: 'You must be approved and fully verified before going online.',
@@ -3893,14 +3886,7 @@ app.post('/api/driver/location', requireAuth, async (req: AuthRequest, res) => {
     }
     if (
       payload.developmentSimulation !== true &&
-      (typeof payload.lat !== 'number' ||
-        typeof payload.lng !== 'number' ||
-        !Number.isFinite(payload.lat) ||
-        !Number.isFinite(payload.lng) ||
-        payload.lat < -90 ||
-        payload.lat > 90 ||
-        payload.lng < -180 ||
-        payload.lng > 180)
+      !isValidDriverLocation(payload.lat, payload.lng)
     ) {
       return res.status(400).json({ error: 'Valid latitude and longitude coordinates are required.' });
     }
@@ -4075,11 +4061,11 @@ app.post('/api/driver/rides/:id/accept', requireAuth, async (req: AuthRequest, r
       }
       const transactionCompliance = await evaluateDriverCompliance(lockedDriver.uid, tx);
       if (
-        !lockedDriver.isOnline ||
-        !isLocationFresh(lockedDriver.lastLocationAt) ||
-        lockedDriver.verificationStatus !== 'approved' ||
-        lockedDriver.backgroundCheckStatus !== 'passed' ||
-        !transactionCompliance.compliance.isReadyToDrive
+        !canDriverReceiveNewRides(
+          lockedDriver,
+          transactionCompliance.compliance.isReadyToDrive,
+          false
+        )
       ) {
         return {
           error: 'You must be online, recently located in your approved operating area, and fully verified to accept a new ride.',
