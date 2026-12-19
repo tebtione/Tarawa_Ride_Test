@@ -1047,23 +1047,35 @@ export function DriverView({
     : new Set(['vehicle_photo', 'commercial_insurance']);
   const driverUploadedCount =
     driverCompliance?.uploadedDocCount ??
-    new Set(documents.filter((d) => !optionalDocTypes.has(d.docType)).map((d) => d.docType)).size;
+    new Set(
+      documents
+        .filter((d) => {
+          if (d.status !== 'verified' || optionalDocTypes.has(d.docType)) return false;
+          if (!d.expiryDate) return true;
+          return /^\d{4}-\d{2}-\d{2}$/.test(d.expiryDate) &&
+            d.expiryDate >= new Date().toISOString().slice(0, 10);
+        })
+        .map((d) => d.docType)
+    ).size;
   const driverRequiredCount = driverCompliance?.requiredDocCount ?? (isInsuranceRequired ? 6 : 5);
   const driverProfileDone = driverCompliance ? driverCompliance.hasProfile : Boolean(driver);
   const driverDocsDone = driverUploadedCount >= driverRequiredCount;
   const driverSafetyDone = driverCompliance
     ? driverCompliance.safetyChecklistDone
     : Boolean(driver?.safetyChecklistDone);
-  const isReadyToDrive = driverCompliance
-    ? driverCompliance.isReadyToDrive
-    : driverProfileDone && driverDocsDone && driverSafetyDone;
-  const driverStepsDone = [driverProfileDone, driverDocsDone, driverSafetyDone].filter(Boolean).length;
+  const driverApprovalDone = Boolean(driverCompliance?.verificationApproved);
+  const driverBackgroundCheckDone = Boolean(driverCompliance?.backgroundCheckPassed);
+  const isReadyToDrive = Boolean(driverCompliance?.isReadyToDrive);
+  const driverStepsDone = [
+    driverProfileDone,
+    driverDocsDone,
+    driverSafetyDone,
+    driverApprovalDone,
+    driverBackgroundCheckDone,
+  ].filter(Boolean).length;
+  const driverStepCount = 5;
   const driverMissingList = driverCompliance?.missingRequirements ?? [
-    ...(!driverProfileDone ? ['Complete Driver & Vehicle Registration form'] : []),
-    ...(!driverDocsDone
-      ? [`Upload all ${driverRequiredCount} mandatory driver & vehicle legal documents`]
-      : []),
-    ...(!driverSafetyDone ? ['Sign the Mandatory Driver Safety & Passenger Protection Checklist'] : []),
+    'Driver compliance status could not be confirmed. Refresh the page and try again.',
   ];
 
   if (!workspaceLoaded) {
@@ -1102,26 +1114,26 @@ export function DriverView({
             <div className="space-y-1.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
                 <Lock className="w-4 h-4 shrink-0" />
-                <span>Mandatory Driver Verification Required · {driverStepsDone}/3 Completed</span>
+                <span>Driver Verification · {driverStepsDone}/{driverStepCount} Requirements Complete</span>
               </div>
               <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight font-display">
-                Complete Driver Details, All {driverRequiredCount} Legal Documents &amp; Safety Rules to Drive
+                Complete Your Driver Verification to Unlock Driver Mode
               </h1>
               <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
-                Tarawa Ride strictly blocks going online or accepting rides until your driver &amp;
-                vehicle registration, all {driverRequiredCount} required legal &amp; safety documents, and the Driver
-                Safety Checklist are submitted.
+                Driver mode unlocks after your profile is complete, all {driverRequiredCount} required documents are
+                verified, the safety checklist is signed, and an administrator approves your driver account and
+                background check. Uploading a document submits it for review; it does not verify it automatically.
               </p>
             </div>
             <div className="shrink-0 text-left sm:text-right">
               <p className="text-3xl font-extrabold font-mono tabular-nums text-teal-400">
-                {Math.round((driverStepsDone / 3) * 100)}%
+                {Math.round((driverStepsDone / driverStepCount) * 100)}%
               </p>
               <p className="text-[11px] text-slate-400">Driver Compliance</p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-1 text-xs">
             <div
               className={`p-3 rounded-xl border flex items-center gap-2.5 ${
                 driverProfileDone
@@ -1149,7 +1161,7 @@ export function DriverView({
                 }`}
               />
               <span>
-                2. Legal &amp; Safety Docs ({driverUploadedCount}/{driverRequiredCount})
+                2. Legal &amp; Safety Docs · Verified ({driverUploadedCount}/{driverRequiredCount})
               </span>
             </div>
             <div
@@ -1166,6 +1178,34 @@ export function DriverView({
               />
               <span>3. Driver Safety Checklist</span>
             </div>
+            <div
+              className={`p-3 rounded-xl border flex items-center gap-2.5 ${
+                driverApprovalDone
+                  ? 'bg-emerald-950/60 border-emerald-700/70 text-emerald-200'
+                  : 'bg-slate-900 border-slate-700 text-slate-300'
+              }`}
+            >
+              <CheckCircle2
+                className={`w-4 h-4 shrink-0 ${
+                  driverApprovalDone ? 'text-emerald-400' : 'text-slate-500'
+                }`}
+              />
+              <span>4. Driver Account Approval</span>
+            </div>
+            <div
+              className={`p-3 rounded-xl border flex items-center gap-2.5 ${
+                driverBackgroundCheckDone
+                  ? 'bg-emerald-950/60 border-emerald-700/70 text-emerald-200'
+                  : 'bg-slate-900 border-slate-700 text-slate-300'
+              }`}
+            >
+              <CheckCircle2
+                className={`w-4 h-4 shrink-0 ${
+                  driverBackgroundCheckDone ? 'text-emerald-400' : 'text-slate-500'
+                }`}
+              />
+              <span>5. Background Check</span>
+            </div>
           </div>
         </div>
 
@@ -1179,11 +1219,11 @@ export function DriverView({
               <ShieldAlert className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
               <div className="space-y-1.5">
                 <h2 className="text-sm font-bold text-red-900 dark:text-red-200">
-                  Access Denied — Driver Mode Cannot Run Without Required Documents
+                  Driver Mode Is Still Locked
                 </h2>
                 <p className="text-xs text-red-800 dark:text-red-300 leading-relaxed">
-                  You cannot go online or accept passenger rides if you decline or skip any
-                  required driver document or safety rule. Missing requirements:
+                  Uploaded documents remain pending until an administrator verifies them. Your account also needs
+                  driver approval and a passed background check. Current outstanding requirements:
                 </p>
                 <ul className="list-disc pl-5 text-xs text-red-800 dark:text-red-300 space-y-0.5">
                   {driverMissingList.map((item) => (
@@ -1578,7 +1618,7 @@ export function DriverView({
             className="min-h-[46px] px-6 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
           >
             <Lock className="w-4 h-4" />
-            <span>Complete All 3 Steps to Unlock Driver Mode ({driverStepsDone}/3)</span>
+            <span>Complete Verification to Unlock Driver Mode ({driverStepsDone}/{driverStepCount})</span>
           </button>
         </div>
       </div>

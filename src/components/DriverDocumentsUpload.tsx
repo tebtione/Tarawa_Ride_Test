@@ -232,12 +232,12 @@ export function DriverDocumentsUpload({
               Safety &amp; Legal Document Upload Center
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Upload required credentials to create a verified, safe driving environment
+              Upload required credentials for review. Documents count toward driver approval only after an administrator verifies them.
             </p>
           </div>
         </div>
         <span className="text-xs font-mono tabular-nums font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 px-2.5 py-1 rounded-md">
-          {requiredUploadedCount}/{requiredDocSlots.length} Required Uploaded
+          {requiredUploadedCount}/{requiredDocSlots.length} Files Uploaded
         </span>
       </div>
 
