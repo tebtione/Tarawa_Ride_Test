@@ -2,6 +2,10 @@
 import 'dotenv/config';
 import { ensureSeeded } from './seed.ts';
 import { createPool } from './index.ts';
+import {
+  getDedicatedDevelopmentTestDatabaseUrl,
+  isUtahTestAreaEnabled,
+} from '../lib/developmentTestArea.ts';
 
 async function main() {
   const pool = createPool();
@@ -12,12 +16,18 @@ async function main() {
     );
 
     const database = result.rows[0].database;
+    const expectedDatabase = isUtahTestAreaEnabled()
+      ? decodeURIComponent(new URL(getDedicatedDevelopmentTestDatabaseUrl()).pathname.replace(/^\/+/, ''))
+      : 'tarawa_ride_test';
 
     console.log('Connected database:', database);
 
-    if (database !== 'tarawa_ride_test') {
+    if (
+      database !== expectedDatabase ||
+      !/(^|[-_])test$/i.test(database)
+    ) {
       throw new Error(
-        'Safety check failed: Not the testing database.'
+        'Safety check failed: Connected database is not the configured isolated test database.'
       );
     }
 
