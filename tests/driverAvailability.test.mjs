@@ -5,6 +5,7 @@ import {
   canDriverReceiveNewRides,
   DRIVER_LOCATION_TIMEOUT_MS,
   isLocationFresh,
+  isStaleAvailabilityUpdate,
   isValidDriverLocation,
 } from '../src/lib/driverAvailability.ts';
 
@@ -32,6 +33,15 @@ test('location freshness rejects absent, invalid, future, and expired heartbeats
   assert.equal(isLocationFresh(new Date(now + 1), now), false);
   assert.equal(isLocationFresh(null, now), false);
   assert.equal(isLocationFresh(new Date(Number.NaN), now), false);
+});
+
+test('older availability events cannot overwrite a more recent status', () => {
+  const current = '2026-12-19T12:00:02.000Z';
+  assert.equal(isStaleAvailabilityUpdate('2026-12-19T12:00:01.000Z', current), true);
+  assert.equal(isStaleAvailabilityUpdate(undefined, current), true);
+  assert.equal(isStaleAvailabilityUpdate(current, current), false);
+  assert.equal(isStaleAvailabilityUpdate('2026-12-19T12:00:03.000Z', current), false);
+  assert.equal(isStaleAvailabilityUpdate('2026-12-19T12:00:01.000Z', undefined), false);
 });
 
 test('new ride eligibility requires online approved compliance and a fresh location', () => {

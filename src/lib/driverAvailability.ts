@@ -1,5 +1,17 @@
 export const DRIVER_LOCATION_TIMEOUT_MS = 90_000;
 
+export function isStaleAvailabilityUpdate(
+  incomingAt: string | null | undefined,
+  currentAt: string | null | undefined
+): boolean {
+  if (!currentAt) return false;
+  const currentTimestamp = Date.parse(currentAt);
+  if (!Number.isFinite(currentTimestamp)) return false;
+  if (!incomingAt) return true;
+  const incomingTimestamp = Date.parse(incomingAt);
+  return !Number.isFinite(incomingTimestamp) || incomingTimestamp < currentTimestamp;
+}
+
 export interface DriverAvailabilityEligibility {
   isOnline: boolean;
   verificationStatus: string;

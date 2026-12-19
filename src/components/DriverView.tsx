@@ -32,6 +32,7 @@ import {
   validatePhoneForCountry,
   validatePlateForCountry,
 } from '../lib/countryFormats.ts';
+import { isStaleAvailabilityUpdate } from '../lib/driverAvailability.ts';
 import { formatMoney, haversineKm } from '../lib/pricing.ts';
 import {
   CityConfig,
@@ -227,36 +228,58 @@ export function DriverView({
         const res = await authFetch(`/api/driver/workspace${qs}`);
         if (res.ok) {
           const data = await res.json();
+          const currentDriver = driverRef.current;
+          const staleAvailability = Boolean(
+            data.driver &&
+              currentDriver &&
+              isStaleAvailabilityUpdate(
+                data.driver.lastAvailabilityAt,
+                currentDriver.lastAvailabilityAt
+              )
+          );
+          const workspaceDriver =
+            staleAvailability && currentDriver
+              ? {
+                  ...data.driver,
+                  isOnline: currentDriver.isOnline,
+                  lastAvailabilityAt: currentDriver.lastAvailabilityAt,
+                }
+              : data.driver;
           setAvailabilityConfirmed(true);
-          setDriver(data.driver);
-          if (data.driver) {
+          driverRef.current = workspaceDriver;
+          setDriver(workspaceDriver);
+          if (workspaceDriver) {
             setFormState((prev) => ({
               ...prev,
-              fullName: prev.fullName || data.driver.fullName || '',
+              fullName: prev.fullName || workspaceDriver.fullName || '',
               phone:
                 prev.phone ||
-                (data.driver.phone ? formatPhoneForCountry(data.driver.phone, data.driver.countryCode) : ''),
-              countryCode: data.driver.countryCode || prev.countryCode,
-              cityId: data.driver.cityId || prev.cityId,
-              vehicleCategorySlug: data.driver.vehicleCategorySlug || prev.vehicleCategorySlug,
-              vehicleMake: data.driver.vehicleMake || prev.vehicleMake,
-              vehicleModel: data.driver.vehicleModel || prev.vehicleModel,
-              vehicleYear: String(data.driver.vehicleYear || prev.vehicleYear),
-              plateNumber: prev.plateNumber || data.driver.plateNumber || '',
-              licenseNumber: prev.licenseNumber || data.driver.licenseNumber || '',
-              insurancePolicy: prev.insurancePolicy || data.driver.insurancePolicy || '',
+                (workspaceDriver.phone ? formatPhoneForCountry(workspaceDriver.phone, workspaceDriver.countryCode) : ''),
+              countryCode: workspaceDriver.countryCode || prev.countryCode,
+              cityId: workspaceDriver.cityId || prev.cityId,
+              vehicleCategorySlug: workspaceDriver.vehicleCategorySlug || prev.vehicleCategorySlug,
+              vehicleMake: workspaceDriver.vehicleMake || prev.vehicleMake,
+              vehicleModel: workspaceDriver.vehicleModel || prev.vehicleModel,
+              vehicleYear: String(workspaceDriver.vehicleYear || prev.vehicleYear),
+              plateNumber: prev.plateNumber || workspaceDriver.plateNumber || '',
+              licenseNumber: prev.licenseNumber || workspaceDriver.licenseNumber || '',
+              insurancePolicy: prev.insurancePolicy || workspaceDriver.insurancePolicy || '',
             }));
           }
-          if (data.driver && !driverLiveCoordsRef.current) {
+          if (workspaceDriver && !driverLiveCoordsRef.current) {
             const initial = {
-              lat: data.driver.currentLat,
-              lng: data.driver.currentLng,
-              heading: data.driver.heading ?? 0,
+              lat: workspaceDriver.currentLat,
+              lng: workspaceDriver.currentLng,
+              heading: workspaceDriver.heading ?? 0,
             };
             driverLiveCoordsRef.current = initial;
             setDriverLiveCoords(initial);
           }
-          setOpenRequests(data.openRequests || []);
+          if (!staleAvailability) {
+            setOpenRequests(data.openRequests || []);
+          } else if (!currentDriver?.isOnline) {
+            setOpenRequests([]);
+          }
           setMyTrips(data.myTrips || []);
           setMyPayouts(data.myPayouts || []);
           setDocuments(data.documents || []);
@@ -285,18 +308,27 @@ export function DriverView({
     } else if (wsEvents.event === 'driver:location') {
       const update = wsEvents.payload as Partial<DriverRecord> & { uid?: string; lat?: number; lng?: number };
       if (update.uid && update.uid === (driver?.uid || profile?.uid) && typeof update.isOnline === 'boolean') {
-        setAvailabilityConfirmed(true);
-        setDriver((current) =>
-          current
-            ? {
-                ...current,
-                isOnline: update.isOnline!,
-                ...(update.lastAvailabilityAt !== undefined
-                  ? { lastAvailabilityAt: update.lastAvailabilityAt }
-                  : {}),
-              }
-            : current
-        );
+        const currentDriver = driverRef.current;
+        if (
+          !isStaleAvailabilityUpdate(
+            update.lastAvailabilityAt,
+            currentDriver?.lastAvailabilityAt
+          )
+        ) {
+          setAvailabilityConfirmed(true);
+          if (currentDriver) {
+            const nextDriver = {
+              ...currentDriver,
+              isOnline: update.isOnline,
+              ...(update.lastAvailabilityAt !== undefined
+                ? { lastAvailabilityAt: update.lastAvailabilityAt }
+                : {}),
+            };
+            driverRef.current = nextDriver;
+            setDriver(nextDriver);
+          }
+          if (!update.isOnline) setOpenRequests([]);
+        }
       }
     } else if (wsEvents.event === 'ride:created') {
       const created = wsEvents.payload as RideRecord;
@@ -765,7 +797,9 @@ export function DriverView({
         );
       } else {
         setAvailabilityConfirmed(true);
+        driverRef.current = data.driver;
         setDriver(data.driver);
+        if (!targetOnline) setOpenRequests([]);
         const nextCoords = {
           lat: data.driver.currentLat,
           lng: data.driver.currentLng,
