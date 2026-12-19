@@ -99,6 +99,7 @@ export function DriverView({
   const [payoutMethod, setPayoutMethod] = useState('M-PAiSA / Mobile Wallet');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [availabilityBusy, setAvailabilityBusy] = useState(false);
+  const [availabilityConfirmed, setAvailabilityConfirmed] = useState(true);
   const availabilityBusyRef = useRef(false);
   const [developmentSimulation, setDevelopmentSimulation] = useState(false);
   const [onboardingBusy, setOnboardingBusy] = useState(false);
@@ -218,7 +219,7 @@ export function DriverView({
 
   const loadWorkspace = useCallback(
     async (coords?: { lat: number; lng: number }) => {
-      if (!firebaseUser) return;
+      if (!firebaseUser) return false;
       try {
         const qs = coords
           ? `?lat=${encodeURIComponent(coords.lat)}&lng=${encodeURIComponent(coords.lng)}`
@@ -226,6 +227,7 @@ export function DriverView({
         const res = await authFetch(`/api/driver/workspace${qs}`);
         if (res.ok) {
           const data = await res.json();
+          setAvailabilityConfirmed(true);
           setDriver(data.driver);
           if (data.driver) {
             setFormState((prev) => ({
@@ -259,12 +261,14 @@ export function DriverView({
           setMyPayouts(data.myPayouts || []);
           setDocuments(data.documents || []);
           setDriverCompliance(data.compliance || null);
+          return true;
         }
       } catch {
         // Keep cached workspace
       } finally {
         setWorkspaceLoaded(true);
       }
+      return false;
     },
     [firebaseUser, authFetch]
   );
@@ -281,7 +285,18 @@ export function DriverView({
     } else if (wsEvents.event === 'driver:location') {
       const update = wsEvents.payload as Partial<DriverRecord> & { uid?: string; lat?: number; lng?: number };
       if (update.uid && update.uid === (driver?.uid || profile?.uid) && typeof update.isOnline === 'boolean') {
-        setDriver((current) => (current ? { ...current, isOnline: update.isOnline! } : current));
+        setAvailabilityConfirmed(true);
+        setDriver((current) =>
+          current
+            ? {
+                ...current,
+                isOnline: update.isOnline!,
+                ...(update.lastAvailabilityAt !== undefined
+                  ? { lastAvailabilityAt: update.lastAvailabilityAt }
+                  : {}),
+              }
+            : current
+        );
       }
     } else if (wsEvents.event === 'ride:created') {
       const created = wsEvents.payload as RideRecord;
@@ -741,9 +756,15 @@ export function DriverView({
       });
       const data = await res.json();
       if (!res.ok) {
-        setStatusMsg(data.error || 'Unable to change online status.');
-        await loadWorkspace();
+        const refreshed = await loadWorkspace();
+        if (!refreshed) setAvailabilityConfirmed(false);
+        setStatusMsg(
+          `${data.error || 'Unable to change online status.'}${
+            refreshed ? '' : ' Current availability could not be confirmed. Refresh the page before trying again.'
+          }`
+        );
       } else {
+        setAvailabilityConfirmed(true);
         setDriver(data.driver);
         const nextCoords = {
           lat: data.driver.currentLat,
@@ -763,9 +784,12 @@ export function DriverView({
         lastLocationPersistAtRef.current = Date.now();
       }
     } catch (error) {
-      await loadWorkspace();
+      const refreshed = await loadWorkspace();
+      if (!refreshed) setAvailabilityConfirmed(false);
       setStatusMsg(
-        error instanceof Error ? error.message : 'Network error updating availability.'
+        `${error instanceof Error ? error.message : 'Network error updating availability.'}${
+          refreshed ? '' : ' The server may have received the change, but current availability could not be confirmed. Refresh the page before trying again.'
+        }`
       );
     } finally {
       availabilityBusyRef.current = false;
@@ -1007,6 +1031,7 @@ export function DriverView({
   const totalNetEarnedUsd = settledTrips.reduce((sum, t) => sum + t.driverEarningsUsd, 0);
   const totalCommissionPaidUsd = settledTrips.reduce((sum, t) => sum + t.commissionAmountUsd, 0);
   const isOnline = Boolean(driver?.isOnline);
+  const displayOnline = availabilityConfirmed && isOnline;
 
   const currentDriverPos = {
     lat: driverLat ?? driverCity?.centerLat ?? 1.3291,
@@ -1563,7 +1588,7 @@ export function DriverView({
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-6">
       {statusMsg && (
-        <div className="p-3.5 rounded-xl modern-card text-sm text-slate-800 flex items-center justify-between gap-3">
+        <div role="status" aria-live="polite" className="p-3.5 rounded-xl modern-card text-sm text-slate-800 flex items-center justify-between gap-3">
           <span>{statusMsg}</span>
           <button
             type="button"
@@ -1692,21 +1717,47 @@ export function DriverView({
           </button>
 
           <div className="w-full sm:w-auto flex flex-col gap-2 sm:items-end">
-            <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
               <span
                 className={`w-2.5 h-2.5 rounded-full ${
-                  isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                  !availabilityConfirmed
+                    ? 'bg-slate-400'
+                    : displayOnline
+                      ? 'bg-emerald-500 animate-pulse'
+                      : 'bg-slate-400'
                 }`}
               />
-              <span className={`font-semibold ${isOnline ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-500'}`}>
-                {isOnline ? 'Online' : 'Offline'}
+              <span className={`font-semibold ${
+                availabilityConfirmed
+                  ? displayOnline
+                    ? 'text-emerald-700 dark:text-emerald-300'
+                    : 'text-slate-500'
+                  : 'text-slate-500'
+              }`}>
+                {!availabilityConfirmed ? 'Status unavailable' : displayOnline ? 'Online' : 'Offline'}
               </span>
               <span>
-                {isOnline && !activeTrip
+                {!availabilityConfirmed
+                  ? 'Refresh the page to confirm whether you can receive ride requests.'
+                  : displayOnline && !activeTrip
                   ? 'You can receive ride requests in your operating area.'
                   : activeTrip
                     ? 'New assignments are paused while you finish your active trip.'
                     : 'You will not receive new ride requests.'}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                Availability updated:{' '}
+                {driver?.lastAvailabilityAt
+                  ? new Date(driver.lastAvailabilityAt).toLocaleString()
+                  : 'Not recorded'}
+              </span>
+              <span>
+                Last active:{' '}
+                {driver?.lastLocationAt
+                  ? new Date(driver.lastLocationAt).toLocaleString()
+                  : 'Not recorded'}
               </span>
             </div>
             <div className="flex flex-col sm:items-end gap-2">
@@ -1725,29 +1776,37 @@ export function DriverView({
               <button
                 type="button"
                 role="switch"
-                aria-checked={isOnline}
-                aria-label={isOnline ? 'Go offline' : 'Go online'}
-                disabled={availabilityBusy}
+                aria-checked={displayOnline}
+                aria-label={
+                  availabilityConfirmed
+                    ? isOnline
+                      ? 'Go offline'
+                      : 'Go online'
+                    : 'Availability status unavailable'
+                }
+                disabled={availabilityBusy || !availabilityConfirmed}
                 onClick={() => handleSetOnlineOffline(!isOnline)}
                 className={`min-h-[48px] w-full sm:w-auto px-6 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-3 shadow-sm transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
-                  isOnline
+                  displayOnline
                     ? 'bg-slate-700 hover:bg-slate-800 text-white dark:bg-slate-600 dark:hover:bg-slate-500'
                     : 'bg-emerald-600 hover:bg-emerald-700 text-white'
                 }`}
               >
                 <span
                   className={`relative w-10 h-6 rounded-full transition-colors ${
-                    isOnline ? 'bg-slate-500' : 'bg-emerald-800'
+                    displayOnline ? 'bg-slate-500' : 'bg-emerald-800'
                   }`}
                 >
                   <span
                     className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-transform ${
-                      isOnline ? 'translate-x-5' : 'translate-x-1'
+                      displayOnline ? 'translate-x-5' : 'translate-x-1'
                     }`}
                   />
                 </span>
                 <span>
-                  {availabilityBusy
+                  {!availabilityConfirmed
+                    ? 'Status unavailable'
+                    : availabilityBusy
                     ? 'Updating availability…'
                     : isOnline
                       ? 'Go Offline'

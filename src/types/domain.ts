@@ -66,6 +66,7 @@ export interface DriverRecord {
   currentLng: number;
   heading: number;
   lastLocationAt?: string | null;
+  lastAvailabilityAt?: string | null;
   rating: number;
   totalTrips: number;
   availableBalanceUsd?: number;

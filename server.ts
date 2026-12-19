@@ -185,21 +185,26 @@ function syncDriverWsAvailability(uid: string, isAvailable: boolean, cityId?: nu
 
 async function expireStaleDrivers() {
   const staleBefore = new Date(Date.now() - DRIVER_LOCATION_TIMEOUT_MS);
+  const expiredAt = new Date();
   const staleDrivers = await db
     .update(drivers)
-    .set({ isOnline: false, updatedAt: new Date() })
+    .set({ isOnline: false, lastAvailabilityAt: expiredAt, updatedAt: expiredAt })
     .where(
       and(
         eq(drivers.isOnline, true),
         or(isNull(drivers.lastLocationAt), lt(drivers.lastLocationAt, staleBefore))
       )
     )
-    .returning({ uid: drivers.uid });
+    .returning({ uid: drivers.uid, lastAvailabilityAt: drivers.lastAvailabilityAt });
 
   if (staleDrivers.length === 0) return;
   for (const driver of staleDrivers) {
     syncDriverWsAvailability(driver.uid, false);
-    broadcastEvent('driver:location', { uid: driver.uid, isOnline: false }, (client) => client.isAuthenticated);
+    broadcastEvent(
+      'driver:location',
+      { uid: driver.uid, isOnline: false, lastAvailabilityAt: driver.lastAvailabilityAt },
+      (client) => client.isAuthenticated
+    );
   }
   broadcastEvent('catalog:updated', { reason: 'stale_driver_expired' });
 }
@@ -2308,15 +2313,20 @@ async function forceOfflineIfDriverIneligible(uid: string, reason: string): Prom
   const eligibility = await evaluateDriverCompliance(uid);
   if (eligibility.compliance.isReadyToDrive) return;
 
+  const updatedAt = new Date();
   const [offlineDriver] = await db
     .update(drivers)
-    .set({ isOnline: false, updatedAt: new Date() })
+    .set({ isOnline: false, lastAvailabilityAt: updatedAt, updatedAt })
     .where(and(eq(drivers.uid, uid), eq(drivers.isOnline, true)))
-    .returning({ uid: drivers.uid });
+    .returning({ uid: drivers.uid, lastAvailabilityAt: drivers.lastAvailabilityAt });
   if (!offlineDriver) return;
 
   syncDriverWsAvailability(uid, false);
-  broadcastEvent('driver:location', { uid, isOnline: false }, (client) => client.isAuthenticated);
+  broadcastEvent(
+    'driver:location',
+    { uid, isOnline: false, lastAvailabilityAt: offlineDriver.lastAvailabilityAt },
+    (client) => client.isAuthenticated
+  );
   broadcastEvent('catalog:updated', { reason });
 }
 
@@ -3615,6 +3625,7 @@ app.post('/api/driver/register', requireAuth, async (req: AuthRequest, res) => {
           backgroundCheckStatus: 'pending',
           isOnline: false,
           lastLocationAt: null,
+          lastAvailabilityAt: new Date(),
           ...(lat != null && lng != null ? { currentLat: Number(lat), currentLng: Number(lng) } : {}),
           updatedAt: new Date(),
         })
@@ -3645,6 +3656,7 @@ app.post('/api/driver/register', requireAuth, async (req: AuthRequest, res) => {
         verificationStatus: 'under_review',
         backgroundCheckStatus: 'pending',
         isOnline: false,
+        lastAvailabilityAt: new Date(),
         currentLat: lat != null ? Number(lat) : city?.centerLat ?? 1.3291,
         currentLng: lng != null ? Number(lng) : city?.centerLng ?? 172.979,
         avatarUrl: req.dbUser!.avatarUrl || '/images/avatar_driver_pacific_1796076603685.jpg',
@@ -3796,6 +3808,7 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
         .update(drivers)
         .set({
           isOnline: targetOnline,
+          lastAvailabilityAt: new Date(),
           ...(targetOnline && location
             ? {
                 currentLat: location.lat,
@@ -3853,8 +3866,13 @@ app.patch('/api/driver/availability', requireAuth, async (req: AuthRequest, res)
             lat: updatedDriver.currentLat,
             lng: updatedDriver.currentLng,
             heading: updatedDriver.heading,
+            lastAvailabilityAt: updatedDriver.lastAvailabilityAt,
           }
-        : { uid: updatedDriver.uid, isOnline: false },
+        : {
+            uid: updatedDriver.uid,
+            isOnline: false,
+            lastAvailabilityAt: updatedDriver.lastAvailabilityAt,
+          },
       (c) => c.isAuthenticated
     );
     broadcastEvent('catalog:updated', { reason: 'driver_availability_changed' });
@@ -3963,6 +3981,7 @@ app.post('/api/driver/location', requireAuth, async (req: AuthRequest, res) => {
           currentLng: location.lng,
           heading: numHeading,
           isOnline: mayRemainOnline,
+          ...(existing.isOnline !== mayRemainOnline ? { lastAvailabilityAt: now } : {}),
           lastLocationAt: now,
           updatedAt: now,
         })
@@ -4000,6 +4019,7 @@ app.post('/api/driver/location', requireAuth, async (req: AuthRequest, res) => {
       lat: updatedDriver.currentLat,
       lng: updatedDriver.currentLng,
       heading: updatedDriver.heading,
+      lastAvailabilityAt: updatedDriver.lastAvailabilityAt,
     };
     if (updatedDriver.isOnline) {
       broadcastEvent('driver:location', locationEvent, (client) => client.isAuthenticated);
@@ -4013,7 +4033,11 @@ app.post('/api/driver/location', requireAuth, async (req: AuthRequest, res) => {
     } else if (result.becameOffline) {
       broadcastEvent(
         'driver:location',
-        { uid: updatedDriver.uid, isOnline: false },
+        {
+          uid: updatedDriver.uid,
+          isOnline: false,
+          lastAvailabilityAt: updatedDriver.lastAvailabilityAt,
+        },
         (client) => client.isAuthenticated
       );
     }
@@ -4134,9 +4158,14 @@ app.post('/api/driver/rides/:id/accept', requireAuth, async (req: AuthRequest, r
       }
 
       const acceptedRide = updatedRows[0];
+      const availabilityChangedAt = new Date();
       const [offlineDriver] = await tx
         .update(drivers)
-        .set({ isOnline: false, updatedAt: new Date() })
+        .set({
+          isOnline: false,
+          lastAvailabilityAt: availabilityChangedAt,
+          updatedAt: availabilityChangedAt,
+        })
         .where(eq(drivers.id, lockedDriver.id))
         .returning();
       // Digital rides settle earnings immediately on accept; cash rides settle on dropoff completion
@@ -4162,7 +4191,11 @@ app.post('/api/driver/rides/:id/accept', requireAuth, async (req: AuthRequest, r
     syncDriverWsAvailability(acceptResult.acceptedRide.driverUid!, false);
     broadcastEvent(
       'driver:location',
-      { uid: acceptResult.acceptedRide.driverUid, isOnline: false },
+      {
+        uid: acceptResult.acceptedRide.driverUid,
+        isOnline: false,
+        lastAvailabilityAt: acceptResult.updatedDriver?.lastAvailabilityAt,
+      },
       (client) => client.isAuthenticated
     );
     broadcastEvent('catalog:updated', { reason: 'driver_assigned_to_ride' });
@@ -4761,13 +4794,15 @@ app.patch('/api/admin/drivers/:id/verify', requireAuth, requireAdmin, async (req
     const nextBackgroundCheckStatus = String(backgroundCheckStatus ?? existingDriver.backgroundCheckStatus);
     const forceOffline =
       nextVerificationStatus !== 'approved' || nextBackgroundCheckStatus !== 'passed';
+    const updatedAt = new Date();
     const updated = await db
       .update(drivers)
       .set({
         ...(verificationStatus ? { verificationStatus: String(verificationStatus) } : {}),
         ...(backgroundCheckStatus ? { backgroundCheckStatus: String(backgroundCheckStatus) } : {}),
         ...(forceOffline ? { isOnline: false } : {}),
-        updatedAt: new Date(),
+        ...(existingDriver.isOnline && forceOffline ? { lastAvailabilityAt: updatedAt } : {}),
+        updatedAt,
       })
       .where(eq(drivers.id, id))
       .returning();
@@ -4778,7 +4813,11 @@ app.patch('/api/admin/drivers/:id/verify', requireAuth, requireAdmin, async (req
       syncDriverWsAvailability(updated[0].uid, false);
       broadcastEvent(
         'driver:location',
-        { uid: updated[0].uid, isOnline: false },
+        {
+          uid: updated[0].uid,
+          isOnline: false,
+          lastAvailabilityAt: updated[0].lastAvailabilityAt,
+        },
         (c) => c.isAuthenticated
       );
     }

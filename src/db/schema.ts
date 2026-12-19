@@ -126,6 +126,7 @@ export const drivers = pgTable('drivers', {
   currentLng: doublePrecision('current_lng').notNull().default(172.979),
   heading: doublePrecision('heading').notNull().default(0),
   lastLocationAt: timestamp('last_location_at'),
+  lastAvailabilityAt: timestamp('last_availability_at'),
   rating: doublePrecision('rating').notNull().default(4.92),
   totalTrips: integer('total_trips').notNull().default(0),
   availableBalanceUsd: doublePrecision('available_balance_usd').notNull().default(0),
