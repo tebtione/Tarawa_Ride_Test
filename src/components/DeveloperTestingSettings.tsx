@@ -9,6 +9,7 @@ import {
 import { CityConfig } from '../types/domain.ts';
 
 export function DeveloperTestingSettings({
+  title = 'Developer Testing Settings',
   available,
   utahAreaAvailable,
   actualGpsRequired,
@@ -20,6 +21,7 @@ export function DeveloperTestingSettings({
   settings,
   onChange,
 }: {
+  title?: string;
   available: boolean;
   utahAreaAvailable: boolean;
   actualGpsRequired: boolean;
@@ -72,7 +74,7 @@ export function DeveloperTestingSettings({
 
   return (
     <details className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-slate-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-50">
-      <summary className="cursor-pointer text-sm font-bold">Developer Testing Settings</summary>
+      <summary className="cursor-pointer text-sm font-bold">{title}</summary>
       <div className="mt-3 space-y-3">
         {utahAreaAvailable && (
           <div className="space-y-2 rounded-lg border border-teal-300 bg-teal-50 p-3 dark:border-teal-800 dark:bg-teal-950/30">

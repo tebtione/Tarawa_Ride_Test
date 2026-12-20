@@ -1045,6 +1045,55 @@ app.post('/api/development/operating-area', requireAuth, async (req: AuthRequest
   }
 });
 
+app.post('/api/passenger/operating-area', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const countryCode = String(req.body?.countryCode || '').trim().toUpperCase();
+    const cityId = Number(req.body?.cityId);
+    if (!['KI', UTAH_TEST_COUNTRY_CODE].includes(countryCode) || !canUseOperatingCountry(req.dbUser!.uid, countryCode)) {
+      return res.status(403).json({ error: 'The selected operating area is not authorized for this account.' });
+    }
+    if (
+      countryCode === UTAH_TEST_COUNTRY_CODE &&
+      (process.env.VITE_ENABLE_UTAH_TEST_AREA !== 'true' || !isUtahTestAreaEnabled())
+    ) {
+      return res.status(403).json({ error: 'Utah passenger testing is not enabled for this environment.' });
+    }
+    if (!Number.isSafeInteger(cityId) || cityId <= 0) {
+      return res.status(400).json({ error: 'Select a valid operating area.' });
+    }
+
+    const [country] = await db
+      .select()
+      .from(countries)
+      .where(and(eq(countries.code, countryCode), eq(countries.isActive, true)))
+      .limit(1);
+    const [city] = await db
+      .select()
+      .from(cities)
+      .where(and(eq(cities.id, cityId), eq(cities.countryCode, countryCode), eq(cities.isActive, true)))
+      .limit(1);
+    if (!country || !city) {
+      return res.status(400).json({ error: 'Select an active operating area.' });
+    }
+
+    const [profile] = await db
+      .update(users)
+      .set({
+        countryCode,
+        preferredCityId: city.id,
+        preferredCurrency: country.currencyCode,
+      })
+      .where(eq(users.uid, req.dbUser!.uid))
+      .returning();
+
+    res.setHeader('Cache-Control', 'no-store, private');
+    return res.json({ country, city, profile });
+  } catch (error) {
+    console.error('Passenger operating area selection failed:', error);
+    return res.status(500).json({ error: 'Unable to save the passenger operating area.' });
+  }
+});
+
 app.get('/api/passenger/available-drivers', requireAuth, async (req: AuthRequest, res) => {
   try {
     await expireStaleDrivers();
@@ -1052,17 +1101,22 @@ app.get('/api/passenger/available-drivers', requireAuth, async (req: AuthRequest
     if (!canUseOperatingCountry(req.dbUser!.uid, countryCode)) {
       return res.status(403).json({ error: 'Your account is not authorized for this operating area.' });
     }
-    const [activeCities, eligibleDrivers, activeRideRows] = await Promise.all([
-      db.select().from(cities).where(and(eq(cities.countryCode, countryCode), eq(cities.isActive, true))),
+    const activeCities = await db
+      .select()
+      .from(cities)
+      .where(and(eq(cities.countryCode, countryCode), eq(cities.isActive, true)));
+    const selectedCity = activeCities.find((city) => city.id === req.dbUser!.preferredCityId);
+    if (countryCode === UTAH_TEST_COUNTRY_CODE && !selectedCity) {
+      return res.status(409).json({ error: 'Select an active Utah operating area before searching for drivers.' });
+    }
+    const [eligibleDrivers, activeRideRows] = await Promise.all([
       db
         .select()
         .from(drivers)
         .where(
           and(
             eq(drivers.countryCode, countryCode),
-            ...(countryCode === UTAH_TEST_COUNTRY_CODE && req.dbUser!.preferredCityId
-              ? [eq(drivers.cityId, req.dbUser!.preferredCityId)]
-              : []),
+            ...(selectedCity ? [eq(drivers.cityId, selectedCity.id)] : []),
             eq(drivers.isOnline, true),
             eq(drivers.verificationStatus, 'approved'),
             eq(drivers.backgroundCheckStatus, 'passed')

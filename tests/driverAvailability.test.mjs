@@ -21,7 +21,7 @@ import { isDriverProfilePatchAllowed } from '../src/lib/driverProfile.ts';
 import { validatePhoneForCountry } from '../src/lib/countryFormats.ts';
 import { getPaymentProviderStatus } from '../src/lib/payments.ts';
 import { TARAWA_OPERATING_CITIES } from '../src/data/tarawaOperatingAreas.ts';
-import { UTAH_TEST_OPERATING_AREAS } from '../src/data/utahTestOperatingAreas.ts';
+import { UTAH_TEST_COUNTRY, UTAH_TEST_OPERATING_AREAS } from '../src/data/utahTestOperatingAreas.ts';
 import {
   canUseOperatingCountry,
   getDedicatedDevelopmentTestDatabaseUrl,
@@ -222,6 +222,16 @@ test('Utah test GPS points are in their configured operating areas and Tarawa re
   const provo = UTAH_TEST_OPERATING_AREAS.find((item) => item.name === 'Provo');
   assert.ok(provo);
   assert.equal(isInsideOperatingArea(1.3291, 172.979, provo), false);
+});
+
+test('Utah passenger configuration uses United States, USD, Google Maps, and emergency 911', () => {
+  assert.equal(UTAH_TEST_COUNTRY.code, 'US');
+  assert.equal(UTAH_TEST_COUNTRY.name, 'United States');
+  assert.equal(UTAH_TEST_COUNTRY.currencyCode, 'USD');
+  assert.equal(UTAH_TEST_COUNTRY.currencySymbol, '$');
+  assert.equal(UTAH_TEST_COUNTRY.emergencyNumber, '911');
+  assert.equal(UTAH_TEST_COUNTRY.mapProvider, 'google');
+  assert.ok(UTAH_TEST_OPERATING_AREAS.some((area) => area.name === 'Utah County'));
 });
 
 test('Utah area access requires development flags and an allowlisted test account', () => {

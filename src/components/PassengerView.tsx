@@ -87,6 +87,7 @@ interface PassengerViewProps {
   hasGoogleKey: boolean;
   onSelectCountry: (code: string) => void;
   onSelectCity: (cityId: number) => void;
+  onSaveOperatingArea: (countryCode: string, cityId: number) => Promise<void>;
   onSelectLanguage: (lang: string) => void;
   onToggleMapProvider: (provider: 'google' | 'osm_offline') => void;
   onToggleLowBandwidth: () => void;
@@ -94,7 +95,6 @@ interface PassengerViewProps {
   initialPointsToRedeem?: { points: number; usdValue: number } | null;
   onConsumeInitialPoints?: () => void;
   onNavigateToActivity?: (tab?: 'trips' | 'rewards' | 'driver') => void;
-  onNavigateToAccount?: () => void;
 }
 
 export function PassengerView({
@@ -114,11 +114,13 @@ export function PassengerView({
   lowBandwidth,
   hasGoogleKey,
   onSelectCity,
+  onSaveOperatingArea,
+  onToggleMapProvider,
+  onToggleLowBandwidth,
   wsEvents,
   initialPointsToRedeem,
   onConsumeInitialPoints,
   onNavigateToActivity,
-  onNavigateToAccount,
 }: PassengerViewProps) {
   const { firebaseUser, profile, authFetch, signInWithGoogle } = useAuth();
   const developmentSimulation =
@@ -205,6 +207,24 @@ export function PassengerView({
   const [phoneSavedMsg, setPhoneSavedMsg] = useState<string | null>(null);
   const [showQrModal, setShowQrModal] = useState(false);
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
+  const [showMapSettings, setShowMapSettings] = useState(false);
+  const [settingsCountryCode, setSettingsCountryCode] = useState(selectedCountry.code);
+  const [settingsCityId, setSettingsCityId] = useState(selectedCity.id);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+
+  const settingsCities = useMemo(
+    () => cities.filter((city) => city.countryCode === settingsCountryCode && city.isActive),
+    [cities, settingsCountryCode]
+  );
+
+  useEffect(() => {
+    if (showMapSettings) {
+      setSettingsCountryCode(selectedCountry.code);
+      setSettingsCityId(selectedCity.id);
+      setSettingsError(null);
+    }
+  }, [showMapSettings, selectedCountry.code, selectedCity.id]);
 
   // Linked Card / ANZ Pacific + Passenger Profile Readiness Gate
   const [passengerCompliance, setPassengerCompliance] = useState<PassengerComplianceStatus | null>(null);
@@ -546,6 +566,34 @@ export function PassengerView({
       },
       { enableHighAccuracy: true, timeout: 6000 }
     );
+  };
+
+  const refreshSettingsLocation = () => {
+    if (!navigator.geolocation) {
+      setGpsStatus('denied');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setUserLocation({ lat: position.coords.latitude, lng: position.coords.longitude });
+        setGpsStatus('active');
+      },
+      () => setGpsStatus('denied'),
+      { enableHighAccuracy: true, maximumAge: 15_000, timeout: 8_000 }
+    );
+  };
+
+  const saveMapSettings = async () => {
+    setSettingsSaving(true);
+    setSettingsError(null);
+    try {
+      await onSaveOperatingArea(settingsCountryCode, settingsCityId);
+      setShowMapSettings(false);
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : 'Unable to save map settings.');
+    } finally {
+      setSettingsSaving(false);
+    }
   };
 
   const handleSelectSuggestion = async (item: (typeof suggestions)[number]) => {
@@ -1269,19 +1317,13 @@ export function PassengerView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {onNavigateToAccount && (
-            <button
-              type="button"
-              onClick={onNavigateToAccount}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
-            >
-              {lowBandwidth
-                ? 'Low-Bandwidth On'
-                : mapProvider === 'osm_offline'
-                ? 'Offline Vector Map'
-                : 'Map & Settings'}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setShowMapSettings(true)}
+            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            {lowBandwidth ? 'Low-Bandwidth On' : mapProvider === 'osm_offline' ? 'Offline Vector Map' : 'Map & Settings'}
+          </button>
 
           <a
             href={`tel:${emergencyDialNumber}`}
@@ -1295,6 +1337,103 @@ export function PassengerView({
         </div>
       </div>
 
+      {showMapSettings && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4" role="presentation">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="passenger-map-settings-title"
+            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+          >
+            <header className="mb-5 flex items-center justify-between gap-3 border-b border-slate-200 pb-3 dark:border-slate-700">
+              <div>
+                <h2 id="passenger-map-settings-title" className="text-base font-bold text-slate-950 dark:text-white">Map &amp; Settings</h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{selectedCountry.name} · {selectedCity.name} · {selectedCountry.currencyCode}</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close map settings"
+                onClick={() => setShowMapSettings(false)}
+                className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </header>
+
+            <div className="space-y-5">
+              <section className="space-y-3">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Service area</h3>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Country
+                  <select
+                    value={settingsCountryCode}
+                    onChange={(event) => {
+                      const nextCountry = event.target.value;
+                      setSettingsCountryCode(nextCountry);
+                      const firstCity = cities.find((city) => city.countryCode === nextCountry && city.isActive);
+                      if (firstCity) setSettingsCityId(firstCity.id);
+                    }}
+                    className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  >
+                    {countries.filter((country) => country.isActive).map((country) => (
+                      <option key={country.code} value={country.code}>{country.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Operating area
+                  <select
+                    value={settingsCityId}
+                    onChange={(event) => setSettingsCityId(Number(event.target.value))}
+                    className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  >
+                    {settingsCities.map((city) => <option key={city.id} value={city.id}>{city.name}</option>)}
+                  </select>
+                </label>
+              </section>
+
+              <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-700">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Device location</h3>
+                  <button type="button" onClick={refreshSettingsLocation} className="min-h-9 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
+                    Check GPS
+                  </button>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Permission: <span className="font-semibold">{gpsStatus === 'active' ? 'Granted' : gpsStatus === 'denied' ? 'Denied or unavailable' : 'Not checked'}</span>
+                </p>
+                <p className="font-mono text-xs text-slate-600 dark:text-slate-300">
+                  Current location: {userLocation ? `${userLocation.lat.toFixed(5)}, ${userLocation.lng.toFixed(5)}` : 'No location fix'}
+                </p>
+              </section>
+
+              <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-700">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Map configuration</h3>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" aria-pressed={mapProvider === 'google'} disabled={!hasGoogleKey} onClick={() => onToggleMapProvider('google')} className={`min-h-9 rounded-lg border px-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${mapProvider === 'google' ? 'border-teal-700 bg-teal-700 text-white' : 'border-slate-300 text-slate-700 dark:border-slate-700 dark:text-slate-200'}`}>
+                    Google Maps
+                  </button>
+                  <button type="button" aria-pressed={mapProvider === 'osm_offline'} onClick={() => onToggleMapProvider('osm_offline')} className={`min-h-9 rounded-lg border px-3 text-xs font-semibold ${mapProvider === 'osm_offline' ? 'border-teal-700 bg-teal-700 text-white' : 'border-slate-300 text-slate-700 dark:border-slate-700 dark:text-slate-200'}`}>
+                    Offline map
+                  </button>
+                </div>
+                <label className="flex min-h-9 items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+                  <input type="checkbox" checked={lowBandwidth} onChange={onToggleLowBandwidth} className="accent-teal-700" />
+                  Low-bandwidth map mode
+                </label>
+              </section>
+
+              {settingsError && <p role="alert" className="text-xs font-semibold text-red-700 dark:text-red-300">{settingsError}</p>}
+              <footer className="flex justify-end border-t border-slate-200 pt-4 dark:border-slate-700">
+                <button type="button" disabled={settingsSaving || settingsCities.length === 0} onClick={() => void saveMapSettings()} className="min-h-10 rounded-lg bg-teal-700 px-4 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-60">
+                  {settingsSaving ? 'Saving…' : 'Save settings'}
+                </button>
+              </footer>
+            </div>
+          </section>
+        </div>
+      )}
+
       {/* Main Two-Column Map-Centered Home Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         {/* Left Booking / Active Trip Panel */}
@@ -1307,7 +1446,7 @@ export function PassengerView({
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {activeRide
                   ? `Tracking ${activeRide.rideCode}`
-                  : 'Set pickup & destination on the South Tarawa map'}
+                  : `Set pickup & destination on the ${selectedCity.name} map`}
               </p>
             </div>
             {onNavigateToActivity && (

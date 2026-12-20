@@ -161,7 +161,7 @@ function MeridianShell({
   autoOpenDeleteAccount: boolean;
   onConsumeAutoOpenDeleteAccount: () => void;
 }) {
-  const { firebaseUser, profile, isOwner, authFetch, getAccessToken, signInWithGoogle, signOut, authError } =
+  const { firebaseUser, profile, isOwner, authFetch, refreshProfile, getAccessToken, signInWithGoogle, signOut, authError } =
     useAuth();
   const { theme, setTheme } = useTheme();
   const { isInstallable, isInstalled, isIOS, isLegacyIOS, install } = usePWAInstall();
@@ -219,11 +219,17 @@ function MeridianShell({
   useEffect(() => {
     if (
       profile?.preferredCityId &&
-      catalog?.cities.some((city) => city.id === profile.preferredCityId && city.isActive)
+      catalog?.cities.some(
+        (city) =>
+          city.id === profile.preferredCityId &&
+          city.countryCode === profile.countryCode &&
+          city.isActive
+      )
     ) {
+      setSelectedCountryCode(profile.countryCode);
       setSelectedCityId(profile.preferredCityId);
     }
-  }, [profile?.preferredCityId, catalog?.cities]);
+  }, [profile?.countryCode, profile?.preferredCityId, catalog?.cities]);
 
   const handleSelectLanguage = useCallback(
     (nextLang: string) => {
@@ -575,6 +581,52 @@ function MeridianShell({
     );
   }, [catalog, selectedCountry, selectedCityId]);
 
+  const handleSaveOperatingArea = useCallback(async (countryCode: string, cityId: number) => {
+    setTestAreaError(null);
+    const response = await authFetch('/api/passenger/operating-area', {
+      method: 'POST',
+      body: JSON.stringify({ countryCode, cityId }),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      throw new Error(result.error || 'Unable to save the passenger operating area.');
+    }
+
+    setSelectedCountryCode(result.country.code);
+    setSelectedCityId(result.city.id);
+    setMapProvider(
+      quotaExceeded || result.country.mapProvider === 'osm_offline' ? 'osm_offline' : 'google'
+    );
+    setCatalog((current) => current
+      ? {
+          ...current,
+          countries: current.countries.some((country) => country.code === result.country.code)
+            ? current.countries.map((country) => country.code === result.country.code ? result.country : country)
+            : [...current.countries, result.country],
+          cities: current.cities.some((city) => city.id === result.city.id)
+            ? current.cities.map((city) => city.id === result.city.id ? result.city : city)
+            : [...current.cities, result.city],
+        }
+      : current);
+    await refreshProfile();
+
+    const availabilityResponse = await authFetch('/api/passenger/available-drivers');
+    if (availabilityResponse.ok) {
+      const availability = await availabilityResponse.json();
+      setCatalog((current) => current
+        ? {
+            ...current,
+            onlineDrivers: availability.onlineDrivers || [],
+            driverVehicles: availability.driverVehicles || [],
+          }
+        : current);
+    } else {
+      setCatalog((current) => current
+        ? { ...current, onlineDrivers: [], driverVehicles: [] }
+        : current);
+    }
+  }, [authFetch, quotaExceeded, refreshProfile]);
+
   const handleSelectTestArea = useCallback(async (cityId: number, countryCode = 'US') => {
     setTestAreaError(null);
     try {
@@ -599,33 +651,16 @@ function MeridianShell({
   }, [authFetch, loadCatalog]);
 
   const handleSelectCountry = (code: string) => {
-    if (code === 'US' && utahTestAreaAvailable) {
-      const city = catalog?.cities.find((item) => item.countryCode === 'US');
-      if (city) void handleSelectTestArea(city.id);
-      return;
-    }
-    if (code === 'KI' && selectedCountryCode === 'US' && utahTestAreaAvailable) {
-      const city = catalog?.cities.find((item) => item.countryCode === 'KI');
-      if (city) void handleSelectTestArea(city.id, 'KI');
-      return;
-    }
-    setSelectedCountryCode(code);
-    const country = catalog?.countries.find((c) => c.code === code);
-    const city = catalog?.cities.find((c) => c.countryCode === code);
-    if (city) setSelectedCityId(city.id);
-    if (country) {
-      setMapProvider(
-        quotaExceeded || country.mapProvider === 'osm_offline' ? 'osm_offline' : 'google'
-      );
-    }
+    const city = catalog?.cities.find((item) => item.countryCode === code && item.isActive);
+    if (city) void handleSaveOperatingArea(code, city.id).catch((error: unknown) => {
+      setTestAreaError(error instanceof Error ? error.message : 'Unable to save the operating area.');
+    });
   };
 
   const handleSelectCity = (cityId: number) => {
-    if (selectedCountryCode === 'US') {
-      void handleSelectTestArea(cityId);
-      return;
-    }
-    setSelectedCityId(cityId);
+    void handleSaveOperatingArea(selectedCountryCode, cityId).catch((error: unknown) => {
+      setTestAreaError(error instanceof Error ? error.message : 'Unable to save the operating area.');
+    });
   };
 
   const handleToggleMapProvider = (next: 'google' | 'osm_offline') => {
@@ -872,7 +907,7 @@ function MeridianShell({
                   </h1>
                   <p className="text-sm text-slate-600 dark:text-slate-300">
                     {homeMode === 'passenger'
-                      ? 'Book rides, schedule pickups, and track drivers live across South Tarawa.'
+                      ? `Book rides, schedule pickups, and track drivers live across ${selectedCity.name}.`
                       : 'Go online, accept nearby rides, verify passenger PINs, and monitor weekly earnings.'}
                   </p>
                 </div>
@@ -913,6 +948,7 @@ function MeridianShell({
                 </div>
               </div>
               <DeveloperTestingSettings
+                title={homeMode === 'passenger' ? 'Passenger Developer Testing Settings' : 'Developer Testing Settings'}
                 available={
                   LOCATION_SIMULATION_CLIENT_ENABLED &&
                   catalog.developmentLocationSimulationEnabled === true
@@ -951,6 +987,7 @@ function MeridianShell({
                 hasGoogleKey={hasGoogleKey}
                 onSelectCountry={handleSelectCountry}
                 onSelectCity={handleSelectCity}
+                onSaveOperatingArea={handleSaveOperatingArea}
                 onSelectLanguage={handleSelectLanguage}
                 onToggleMapProvider={handleToggleMapProvider}
                 onToggleLowBandwidth={() => setLowBandwidth((v) => !v)}
@@ -966,10 +1003,6 @@ function MeridianShell({
                   } else {
                     setActiveMenu('activity');
                   }
-                }}
-                onNavigateToAccount={() => {
-                  setAccountSubView('overview');
-                  setActiveMenu('account');
                 }}
               />
             ) : (
