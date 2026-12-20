@@ -34,10 +34,10 @@ Utah testing is development-only and requires a separate PostgreSQL database and
    VITE_ENABLE_UTAH_TEST_AREA=true
    ENABLE_DEVELOPMENT_TEST_PAYMENTS=true
    STRIPE_MODE=test
-   DEVELOPMENT_TEST_ACCOUNT_UIDS=your-firebase-test-uid
+   DEVELOPMENT_TEST_ACCOUNT_UIDS=test-driver-firebase-uid,test-passenger-firebase-uid
    ```
 
-   `DATABASE_URL` must not refer to the development test database. The server routes Utah-testing connections to `DEVELOPMENT_TEST_DATABASE_URL` and refuses a database name without the required test suffix. Keep test UIDs limited to accounts created for this isolated database.
+   `DATABASE_URL` must not refer to the development test database. The server routes Utah-testing connections to `DEVELOPMENT_TEST_DATABASE_URL` and refuses a database name without the required test suffix. `DEVELOPMENT_TEST_ACCOUNT_UIDS` is a comma-separated allowlist of immutable Firebase UIDs; profile names, email addresses, and roles do not grant testing access. Add only accounts created for this isolated database. To grant or revoke access, edit this server-side list and restart the server; do not expose an account-management endpoint or enable these flags in production.
 3. Initialize the isolated database and seed operating areas. For an existing test database, apply the additive driver-profile migration and seed:
 
    ```powershell

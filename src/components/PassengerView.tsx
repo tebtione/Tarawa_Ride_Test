@@ -1274,6 +1274,7 @@ export function PassengerView({
     return (
       <PassengerVerificationGate
         selectedCountry={selectedCountry}
+        selectedCity={selectedCity}
         paymentMethods={savedPaymentMethods}
         compliance={passengerCompliance}
         onRefresh={loadSavedPaymentMethods}

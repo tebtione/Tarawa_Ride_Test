@@ -245,6 +245,13 @@ test('Utah area access requires development flags and an allowlisted test accoun
   assert.equal(isUtahTestAreaEnabled(enabledEnv), true);
   assert.equal(canUseOperatingCountry('authorized-test-user', 'US', enabledEnv), true);
   assert.equal(canUseOperatingCountry('ordinary-user', 'US', enabledEnv), false);
+  const multipleAuthorizedAccounts = {
+    ...enabledEnv,
+    DEVELOPMENT_TEST_ACCOUNT_UIDS: 'authorized-test-user, passenger-test-user',
+  };
+  assert.equal(canUseOperatingCountry('authorized-test-user', 'US', multipleAuthorizedAccounts), true);
+  assert.equal(canUseOperatingCountry('passenger-test-user', 'US', multipleAuthorizedAccounts), true);
+  assert.equal(canUseOperatingCountry('unlisted-user', 'US', multipleAuthorizedAccounts), false);
   assert.equal(canUseOperatingCountry('ordinary-user', 'KI', enabledEnv), true);
   assert.equal(isUtahTestAreaEnabled({ ...enabledEnv, NODE_ENV: 'production' }), false);
   assert.equal(isUtahTestAreaEnabled({ ...enabledEnv, ENABLE_UTAH_TEST_AREA: 'false' }), false);

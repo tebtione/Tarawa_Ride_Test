@@ -196,6 +196,12 @@ function syncDriverWsAvailability(uid: string, isAvailable: boolean, cityId?: nu
   }
 }
 
+function logPassengerAreaDiagnostic(event: string, details: Record<string, unknown>) {
+  if (process.env.NODE_ENV === 'development') {
+    console.info(`[passenger-area] ${event}`, details);
+  }
+}
+
 async function expireStaleDrivers() {
   const staleBefore = new Date(Date.now() - DRIVER_LOCATION_TIMEOUT_MS);
   const expiredAt = new Date();
@@ -920,9 +926,18 @@ app.get('/api/public/catalog', async (_req, res) => {
 
 app.get('/api/development/operating-area', requireAuth, async (req: AuthRequest, res) => {
   try {
+    const clientFlagEnabled = process.env.VITE_ENABLE_UTAH_TEST_AREA === 'true';
+    const serverAreaEnabled = isUtahTestAreaEnabled();
+    const accountAllowlisted = isAuthorizedDevelopmentTestAccount(req.dbUser!.uid);
+    logPassengerAreaDiagnostic('development area access', {
+      role: req.dbUser!.role,
+      clientFlagEnabled,
+      serverAreaEnabled,
+      accountAllowlisted,
+      authorized: clientFlagEnabled && serverAreaEnabled && accountAllowlisted,
+    });
     if (
-      !process.env.VITE_ENABLE_UTAH_TEST_AREA ||
-      process.env.VITE_ENABLE_UTAH_TEST_AREA !== 'true' ||
+      !clientFlagEnabled ||
       !canUseOperatingCountry(req.dbUser!.uid, UTAH_TEST_COUNTRY_CODE)
     ) {
       return res.status(403).json({ enabled: false });
@@ -942,8 +957,19 @@ app.get('/api/development/operating-area', requireAuth, async (req: AuthRequest,
       .from(commissionRules)
       .where(and(eq(commissionRules.countryCode, UTAH_TEST_COUNTRY_CODE), eq(commissionRules.isActive, true)));
     if (!country || activeCities.length === 0) {
+      logPassengerAreaDiagnostic('development area catalog missing', {
+        countryFound: Boolean(country),
+        activeCityIds: activeCities.map((city) => city.id),
+      });
       return res.status(503).json({ enabled: false, error: 'Utah test areas are not seeded.' });
     }
+
+    logPassengerAreaDiagnostic('development area catalog returned', {
+      countryCode: country.code,
+      cityIds: activeCities.map((city) => city.id),
+      selectedCountryCode: req.dbUser!.countryCode,
+      selectedCityId: req.dbUser!.preferredCityId,
+    });
 
     res.json({
       enabled: true,
@@ -1049,6 +1075,12 @@ app.post('/api/passenger/operating-area', requireAuth, async (req: AuthRequest, 
   try {
     const countryCode = String(req.body?.countryCode || '').trim().toUpperCase();
     const cityId = Number(req.body?.cityId);
+    logPassengerAreaDiagnostic('passenger area save requested', {
+      role: req.dbUser!.role,
+      countryCode,
+      cityId,
+      authorized: canUseOperatingCountry(req.dbUser!.uid, countryCode),
+    });
     if (!['KI', UTAH_TEST_COUNTRY_CODE].includes(countryCode) || !canUseOperatingCountry(req.dbUser!.uid, countryCode)) {
       return res.status(403).json({ error: 'The selected operating area is not authorized for this account.' });
     }
@@ -1086,6 +1118,13 @@ app.post('/api/passenger/operating-area', requireAuth, async (req: AuthRequest, 
       .where(eq(users.uid, req.dbUser!.uid))
       .returning();
 
+    logPassengerAreaDiagnostic('passenger area saved', {
+      countryCode: country.code,
+      cityId: city.id,
+      currencyCode: country.currencyCode,
+      profileUpdated: Boolean(profile),
+    });
+
     res.setHeader('Cache-Control', 'no-store, private');
     return res.json({ country, city, profile });
   } catch (error) {
@@ -1106,6 +1145,12 @@ app.get('/api/passenger/available-drivers', requireAuth, async (req: AuthRequest
       .from(cities)
       .where(and(eq(cities.countryCode, countryCode), eq(cities.isActive, true)));
     const selectedCity = activeCities.find((city) => city.id === req.dbUser!.preferredCityId);
+    logPassengerAreaDiagnostic('driver discovery area resolved', {
+      passengerCountryCode: countryCode,
+      passengerCityId: req.dbUser!.preferredCityId,
+      activeCityMatch: Boolean(selectedCity),
+      resolvedCityId: selectedCity?.id ?? null,
+    });
     if (countryCode === UTAH_TEST_COUNTRY_CODE && !selectedCity) {
       return res.status(409).json({ error: 'Select an active Utah operating area before searching for drivers.' });
     }
@@ -1150,6 +1195,12 @@ app.get('/api/passenger/available-drivers', requireAuth, async (req: AuthRequest
     const availableDrivers = eligible.filter(
       (driver): driver is NonNullable<typeof driver> => driver !== null
     );
+    logPassengerAreaDiagnostic('driver discovery filtered', {
+      countryCode,
+      cityId: selectedCity?.id ?? null,
+      onlineApprovedCandidateCount: eligibleDrivers.length,
+      eligibleAvailableDriverCount: availableDrivers.length,
+    });
     const availableUids = availableDrivers.map((driver) => driver.uid);
     const vehicleDocs = availableUids.length
       ? await db
@@ -1230,6 +1281,12 @@ app.get('/api/passenger/available-drivers', requireAuth, async (req: AuthRequest
         };
       })
       .sort((a, b) => b.driverRating - a.driverRating);
+
+    logPassengerAreaDiagnostic('driver vehicles returned', {
+      countryCode,
+      cityId: selectedCity?.id ?? null,
+      vehicleCount: driverVehicles.length,
+    });
 
     res.setHeader('Cache-Control', 'no-store, private');
     res.json({

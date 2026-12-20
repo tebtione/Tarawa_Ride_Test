@@ -30,8 +30,6 @@ import {
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string) || '';
 const LOCATION_SIMULATION_CLIENT_ENABLED =
   import.meta.env.DEV && import.meta.env.VITE_ENABLE_DRIVER_LOCATION_SIMULATION === 'true';
-const UTAH_TEST_AREA_CLIENT_ENABLED =
-  import.meta.env.DEV && import.meta.env.VITE_ENABLE_UTAH_TEST_AREA === 'true';
 const GMP_QUOTA_STORAGE_KEY = 'meridian_gmp_quota_exceeded_at';
 const GMP_QUOTA_COOLDOWN_MS = 30 * 60 * 1000;
 const LOCATION_SIMULATION_STORAGE_KEY = 'tarawa_ride_development_gps_simulation';
@@ -327,27 +325,55 @@ function MeridianShell({
       const res = await fetch('/api/public/catalog');
       if (!res.ok) throw new Error('Unable to load regional configuration');
       const data: CatalogState = await res.json();
-      if (firebaseUser && UTAH_TEST_AREA_CLIENT_ENABLED) {
+      if (firebaseUser) {
         const areaRes = await authFetch('/api/development/operating-area');
+        let area: {
+          enabled?: boolean;
+          country?: CountryConfig;
+          cities?: CityConfig[];
+          commissionRules?: CommissionRule[];
+          selectedCountryCode?: string;
+          selectedCityId?: number | null;
+        } = {};
+        if (areaRes.ok) area = await areaRes.json();
+        if (import.meta.env.DEV) {
+          console.info('[passenger-area] development catalog lookup', {
+            authenticated: true,
+            responseStatus: areaRes.status,
+            enabled: area.enabled === true,
+            countryCodes: area.country ? [area.country.code] : [],
+            cityIds: area.cities?.map((city) => city.id) || [],
+            selectedCountryCode: area.selectedCountryCode || null,
+            selectedCityId: area.selectedCityId || null,
+          });
+        }
         if (areaRes.ok) {
-          const area = await areaRes.json();
           if (area.enabled === true) {
-            data.countries = [...data.countries.filter((country) => country.code !== 'US'), area.country];
-            data.cities = [
-              ...data.cities.filter((city) => city.countryCode !== 'US'),
-              ...area.cities,
-            ];
-            data.commissionRules = [
-              ...data.commissionRules.filter((rule) => rule.countryCode !== 'US'),
-              ...(area.commissionRules || []),
-            ];
-            setUtahTestAreaAvailable(true);
-            if (area.selectedCountryCode === 'US') {
-              setSelectedCountryCode('US');
-              if (area.cities.some((city: CityConfig) => city.id === area.selectedCityId)) {
-                setSelectedCityId(area.selectedCityId);
+            if (!area.country || !area.cities) {
+              setUtahTestAreaAvailable(false);
+              setCatalogError('Development operating-area response is incomplete.');
+            } else {
+              data.countries = [...data.countries.filter((country) => country.code !== 'US'), area.country];
+              data.cities = [
+                ...data.cities.filter((city) => city.countryCode !== 'US'),
+                ...area.cities,
+              ];
+              data.commissionRules = [
+                ...data.commissionRules.filter((rule) => rule.countryCode !== 'US'),
+                ...(area.commissionRules || []),
+              ];
+              setUtahTestAreaAvailable(true);
+              if (area.selectedCountryCode === 'US') {
+                setSelectedCountryCode('US');
+                if (
+                  typeof area.selectedCityId === 'number' &&
+                  area.cities.some((city: CityConfig) => city.id === area.selectedCityId)
+                ) {
+                  setSelectedCityId(area.selectedCityId);
+                } else if (area.cities[0]) {
+                  setSelectedCityId(area.cities[0].id);
+                }
               }
-              else if (area.cities[0]) setSelectedCityId(area.cities[0].id);
             }
           } else {
             setUtahTestAreaAvailable(false);

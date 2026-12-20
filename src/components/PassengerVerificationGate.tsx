@@ -18,6 +18,7 @@ import {
 } from '../lib/countryFormats.ts';
 import {
   CountryConfig,
+  CityConfig,
   PassengerComplianceStatus,
   PassengerPaymentMethodRecord,
 } from '../types/domain.ts';
@@ -25,6 +26,7 @@ import { UberCardModal } from './UberCardModal.tsx';
 
 interface PassengerVerificationGateProps {
   selectedCountry: CountryConfig;
+  selectedCity: CityConfig;
   paymentMethods: PassengerPaymentMethodRecord[];
   compliance: PassengerComplianceStatus;
   onRefresh: () => Promise<void>;
@@ -32,6 +34,7 @@ interface PassengerVerificationGateProps {
 
 export function PassengerVerificationGate({
   selectedCountry,
+  selectedCity,
   paymentMethods,
   compliance,
   onRefresh,
@@ -127,8 +130,8 @@ export function PassengerVerificationGate({
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
               {cashAllowed
-                ? `Add your contact details to book rides across South Tarawa. Cash (${selectedCountry.currencyCode}) is already ready — linking a payment card is optional.`
-                : 'Add your contact details and link an active payment card to book rides across South Tarawa with automatic checkout.'}
+                ? `Add your contact details to book rides across ${selectedCity.name}. Cash (${selectedCountry.currencyCode}) is already ready — linking a payment card is optional.`
+                : `Add your contact details and link an active payment card to book rides across ${selectedCity.name} with automatic checkout.`}
             </p>
           </div>
           <div className="shrink-0 text-left sm:text-right">
@@ -153,7 +156,7 @@ export function PassengerVerificationGate({
                 profileComplete ? 'text-emerald-400' : 'text-slate-500'
               }`}
             />
-            <span>1. Name &amp; Kiribati Phone</span>
+            <span>1. Name &amp; {selectedCountry.name} Phone</span>
           </div>
           <div
             className={`p-3 rounded-xl border flex items-center gap-2.5 ${
@@ -347,7 +350,7 @@ export function PassengerVerificationGate({
             <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0" />
             <span>
               {cashAllowed
-                ? `Cash (${selectedCountry.currencyCode}) is enabled for South Tarawa rides. You can also link a Visa, Mastercard, Amex, or ANZ Pacific card anytime for automatic instant billing.`
+                ? `Cash (${selectedCountry.currencyCode}) is enabled for ${selectedCity.name} rides. You can also link a Visa, Mastercard, Amex, or ANZ Pacific card anytime for automatic instant billing.`
                 : 'No payment card linked yet. Add a Visa, Mastercard, Amex, or ANZ Pacific card to activate ride booking.'}
             </span>
           </div>
