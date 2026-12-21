@@ -2019,14 +2019,24 @@ export function DriverView({
                   </h3>
                 </div>
                 <div className="text-right">
-                  <p className="text-sm font-bold font-mono tabular-nums text-emerald-700">
+                  <p className={`text-sm font-bold font-mono tabular-nums ${activeTrip.paymentStatus === 'simulated' ? 'text-amber-700' : 'text-emerald-700'}`}>
                     +${activeTrip.driverEarningsUsd.toFixed(2)} USD
                   </p>
-                  <p className="text-[10px] font-mono font-semibold text-emerald-700">
-                    {activeTrip.paymentStatus === 'captured' ? 'CREDITED TO EARNINGS' : 'PENDING SETTLEMENT'}
+                  <p className={`text-[10px] font-mono font-semibold ${activeTrip.paymentStatus === 'simulated' ? 'text-amber-700' : 'text-emerald-700'}`}>
+                    {activeTrip.paymentStatus === 'simulated'
+                      ? 'SIMULATED · NOT PAYABLE'
+                      : activeTrip.paymentStatus === 'captured'
+                        ? 'CREDITED TO EARNINGS'
+                        : 'PENDING SETTLEMENT'}
                   </p>
                 </div>
               </div>
+
+              {activeTrip.paymentStatus === 'simulated' && (
+                <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-300 text-[11px] font-semibold text-amber-950">
+                  Development test ride only. No driver wallet balance or payout is created.
+                </div>
+              )}
 
               {activeTrip.paymentStatus === 'captured' && (
                 <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-[11px] text-emerald-950">
@@ -2302,9 +2312,14 @@ export function DriverView({
                           </div>
                         </div>
                         <div className="text-right shrink-0 space-y-0.5">
-                          <p className="text-sm font-bold font-mono tabular-nums text-emerald-700">
+                          <p className={`text-sm font-bold font-mono tabular-nums ${req.paymentStatus === 'simulated' ? 'text-amber-700' : 'text-emerald-700'}`}>
                             +${req.driverEarningsUsd.toFixed(2)}
                           </p>
+                          {req.paymentStatus === 'simulated' && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[10px] font-mono font-bold text-amber-900">
+                              SIMULATED · NOT PAYABLE
+                            </span>
+                          )}
                           {req.paymentStatus === 'captured' && (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 border border-emerald-200 text-[10px] font-mono font-bold text-emerald-800">
                               <Zap className="w-2.5 h-2.5" />

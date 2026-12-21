@@ -1,4 +1,70 @@
 import crypto from 'crypto';
+import {
+  getDedicatedDevelopmentTestDatabaseUrl,
+  isAuthorizedDevelopmentTestAccount,
+} from './developmentTestArea.ts';
+
+type PaymentEnvironment = Record<string, string | undefined>;
+
+export interface DevelopmentPaymentAuthorizationContext {
+  uid: string | null | undefined;
+  countryCode: string | null | undefined;
+  operatingAreaAuthorized: boolean;
+  databaseName: string | null | undefined;
+}
+
+function databaseNameFromUrl(rawUrl: string): string | null {
+  try {
+    return decodeURIComponent(new URL(rawUrl).pathname.replace(/^\/+/, '')) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function isDevelopmentPaymentSimulationAuthorized(
+  context: DevelopmentPaymentAuthorizationContext,
+  env: PaymentEnvironment = process.env
+): boolean {
+  if (
+    !['development', 'test'].includes(env.NODE_ENV || '') ||
+    env.ENABLE_DEVELOPMENT_PAYMENT_SIMULATION !== 'true' ||
+    env.ENABLE_UTAH_TEST_AREA !== 'true' ||
+    env.ENABLE_DEVELOPMENT_TEST_PAYMENTS !== 'true' ||
+    env.STRIPE_MODE?.trim().toLowerCase() !== 'test' ||
+    context.countryCode !== 'US' ||
+    !context.operatingAreaAuthorized ||
+    !isAuthorizedDevelopmentTestAccount(context.uid, env)
+  ) {
+    return false;
+  }
+
+  let configuredTestDatabaseName: string | null = null;
+  if (env.NODE_ENV === 'development') {
+    try {
+      configuredTestDatabaseName = databaseNameFromUrl(
+        getDedicatedDevelopmentTestDatabaseUrl(env)
+      );
+    } catch {
+      return false;
+    }
+  } else {
+    const testDatabaseUrl = env.DEVELOPMENT_TEST_DATABASE_URL || env.DATABASE_URL || '';
+    configuredTestDatabaseName = databaseNameFromUrl(testDatabaseUrl);
+    if (
+      env.DEVELOPMENT_TEST_DATABASE_URL &&
+      env.DATABASE_URL &&
+      databaseNameFromUrl(env.DEVELOPMENT_TEST_DATABASE_URL) ===
+        databaseNameFromUrl(env.DATABASE_URL)
+    ) {
+      return false;
+    }
+    if (!/(^|[-_])test$/i.test(configuredTestDatabaseName || '')) return false;
+  }
+
+  return Boolean(
+    configuredTestDatabaseName && context.databaseName === configuredTestDatabaseName
+  );
+}
 
 /**
  * Production Payment & Settlement Provider Layer for Tarawa Ride (Kiribati · AUD).
@@ -24,7 +90,7 @@ export interface PaymentProviderStatus {
   stripePublishableKeyMode: StripeKeyMode;
   keyModeMismatch: boolean;
   defaultCurrency: 'AUD';
-  supportedRails: Array<'stripe_card' | 'anz_pacific' | 'cash_aud'>;
+  supportedRails: Array<'stripe_card'>;
   publishableKey: string | null;
 }
 
@@ -118,7 +184,7 @@ export function getPaymentProviderStatus(): PaymentProviderStatus {
     stripePublishableKeyMode,
     keyModeMismatch,
     defaultCurrency: 'AUD',
-    supportedRails: ['stripe_card', 'anz_pacific', 'cash_aud'],
+    supportedRails: [],
     publishableKey: safePublishableKey,
   };
 }
@@ -184,10 +250,20 @@ export interface RideChargeResult {
   provider: 'stripe' | 'cash' | 'pilot_ledger';
   transactionRef: string;
   clientSecret?: string | null;
-  status: 'captured' | 'pending' | 'cash_on_arrival';
+  status: 'captured' | 'pending' | 'simulated';
   currency: string;
   amountLocalCents: number;
   note: string;
+}
+
+export class PaymentProcessingError extends Error {
+  constructor(
+    message: string,
+    readonly statusCode: number
+  ) {
+    super(message);
+    this.name = 'PaymentProcessingError';
+  }
 }
 
 /**
@@ -202,6 +278,9 @@ export async function processRidePayment(params: {
   passengerEmail: string;
   paymentMethod: string;
   isCash: boolean;
+  developmentTestPaymentRequested?: boolean;
+  developmentAuthorization?: DevelopmentPaymentAuthorizationContext;
+  stripePaymentMethodId?: string | null;
   totalUsd: number;
   currencyCode: string;
   exchangeRateToUsd: number;
@@ -216,56 +295,89 @@ export async function processRidePayment(params: {
       status: 'pending',
       currency: currency.toUpperCase(),
       amountLocalCents,
-      note: 'Passenger pays AUD cash directly to driver; Tarawa Ride commission is reconciled automatically.',
+      note: `Passenger pays ${currency.toUpperCase()} cash directly to driver; platform commission is reconciled automatically.`,
+    };
+  }
+
+  if (params.developmentTestPaymentRequested) {
+    if (
+      !params.developmentAuthorization ||
+      !isDevelopmentPaymentSimulationAuthorized(params.developmentAuthorization)
+    ) {
+      throw new PaymentProcessingError(
+        'Development Test Payment is not authorized for this account or environment.',
+        403
+      );
+    }
+    return {
+      provider: 'pilot_ledger',
+      transactionRef: `SIM-${params.rideCode}`,
+      status: 'simulated',
+      currency: currency.toUpperCase(),
+      amountLocalCents,
+      note: 'Development-only simulated payment. No provider request or financial transaction was made.',
     };
   }
 
   const status = getPaymentProviderStatus();
-  if (status.stripeConfigured) {
-    const intentRes = await stripeFormRequest<{
-      id: string;
-      client_secret?: string;
-      status: string;
-    }>(
-      '/payment_intents',
-      {
-        amount: String(amountLocalCents),
-        currency,
-        'automatic_payment_methods[enabled]': 'true',
-        description: `Tarawa Ride trip ${params.rideCode}`,
-        'metadata[rideCode]': params.rideCode,
-        'metadata[passengerUid]': params.passengerUid,
-        'metadata[paymentMethod]': params.paymentMethod.slice(0, 60),
-        ...(params.passengerEmail && !params.passengerEmail.endsWith('@phone.tarawaride.ki')
-          ? { receipt_email: params.passengerEmail }
-          : {}),
-      },
-      `pi_ride_${params.rideCode}`
+  if (!status.stripeConfigured) {
+    throw new PaymentProcessingError(
+      'No card payment provider is configured. Select an authorized development payment or try later.',
+      503
     );
+  }
 
-    if (intentRes.ok) {
-      return {
-        provider: 'stripe',
-        transactionRef: intentRes.data.id,
-        clientSecret: intentRes.data.client_secret || null,
-        status: 'captured',
-        currency: currency.toUpperCase(),
-        amountLocalCents,
-        note: `Stripe PaymentIntent ${intentRes.data.id} created (${currency.toUpperCase()}).`,
-      };
-    }
+  if (!params.stripePaymentMethodId) {
+    throw new PaymentProcessingError(
+      'Secure card confirmation is unavailable. No payment was processed.',
+      503
+    );
+  }
 
-    // If Stripe returned a hard error while live keys are configured, log and surface clearly
-    console.error('[payments] Stripe PaymentIntent failed:', intentRes.error);
+  const intentRes = await stripeFormRequest<{
+    id: string;
+    client_secret?: string;
+    status: string;
+  }>(
+    '/payment_intents',
+    {
+      amount: String(amountLocalCents),
+      currency,
+      payment_method: params.stripePaymentMethodId,
+      confirm: 'true',
+      'automatic_payment_methods[enabled]': 'true',
+      description: `Tarawa Ride trip ${params.rideCode}`,
+      'metadata[rideCode]': params.rideCode,
+      'metadata[passengerUid]': params.passengerUid,
+      'metadata[paymentMethod]': params.paymentMethod.slice(0, 60),
+      ...(params.passengerEmail && !params.passengerEmail.endsWith('@phone.tarawaride.ki')
+        ? { receipt_email: params.passengerEmail }
+        : {}),
+    },
+    `pi_ride_${params.rideCode}`
+  );
+
+  if (!intentRes.ok) {
+    throw new PaymentProcessingError(
+      'Card payment could not be confirmed by the payment provider. No ride was booked.',
+      502
+    );
+  }
+  if (intentRes.data.status !== 'succeeded') {
+    throw new PaymentProcessingError(
+      'Card payment requires further provider confirmation. No ride was booked.',
+      402
+    );
   }
 
   return {
-    provider: 'pilot_ledger',
-    transactionRef: `PAY-${params.rideCode}`,
+    provider: 'stripe',
+    transactionRef: intentRes.data.id,
+    clientSecret: intentRes.data.client_secret || null,
     status: 'captured',
     currency: currency.toUpperCase(),
     amountLocalCents,
-    note: 'Instant fare settled via Tarawa Ride payment ledger.',
+    note: `Stripe confirmed the payment (${currency.toUpperCase()}).`,
   };
 }
 
@@ -287,7 +399,14 @@ export async function processRideRefund(params: {
   error?: string;
 }> {
   const status = getPaymentProviderStatus();
-  if (status.stripeConfigured && params.stripePaymentIntentId?.startsWith('pi_')) {
+  if (!status.stripeConfigured || !params.stripePaymentIntentId?.startsWith('pi_')) {
+    throw new PaymentProcessingError(
+      'A verified Stripe payment is required before issuing a financial refund.',
+      503
+    );
+  }
+
+  {
     const amountLocalCents = usdToMinorUnits(params.amountUsd, params.exchangeRateToUsd);
     const refundRes = await stripeFormRequest<{ id: string; status: string }>(
       '/refunds',
@@ -350,11 +469,6 @@ export async function processRideRefund(params: {
     };
   }
 
-  return {
-    provider: 'pilot_ledger',
-    refundRef: `REF-${params.rideCode}`,
-    ok: true,
-  };
 }
 
 /**

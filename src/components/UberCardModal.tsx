@@ -78,6 +78,7 @@ export function UberCardModal({
   const [makeDefault, setMakeDefault] = useState(true);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [secureCardEntryAvailable] = useState(false);
 
   const digits = useMemo(() => cardNumber.replace(/\D/g, ''), [cardNumber]);
   const brand = useMemo(() => detectBrand(digits, providerType), [digits, providerType]);
@@ -87,6 +88,34 @@ export function UberCardModal({
   );
 
   if (!open) return null;
+
+  if (!secureCardEntryAvailable) {
+    return (
+      <div
+        className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Card payments unavailable"
+      >
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 max-w-md w-full p-5 space-y-4 shadow-2xl">
+          <div className="flex items-start justify-between gap-3">
+            <h3 className="text-base font-bold text-slate-950 dark:text-white">Card payments unavailable</h3>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close payment notice"
+              className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            Secure provider-hosted card entry is not configured. This app will not collect card numbers or CVV.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   const maskedPreview = (() => {
     if (!digits) return '•••• •••• •••• ••••';

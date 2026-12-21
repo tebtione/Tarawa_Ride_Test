@@ -19,7 +19,18 @@ import {
 import { isInsideOperatingArea } from '../src/lib/operatingArea.ts';
 import { isDriverProfilePatchAllowed } from '../src/lib/driverProfile.ts';
 import { validatePhoneForCountry } from '../src/lib/countryFormats.ts';
-import { getPaymentProviderStatus } from '../src/lib/payments.ts';
+import {
+  getPaymentProviderStatus,
+  isDevelopmentPaymentSimulationAuthorized,
+  PaymentProcessingError,
+  processRidePayment,
+  processRideRefund,
+} from '../src/lib/payments.ts';
+import {
+  getPaymentMethodRequiredMessage,
+  isDevelopmentTestPaymentVisible,
+  shouldRecordFinancialSettlement,
+} from '../src/lib/paymentPolicy.ts';
 import { TARAWA_OPERATING_CITIES } from '../src/data/tarawaOperatingAreas.ts';
 import { UTAH_TEST_COUNTRY, UTAH_TEST_OPERATING_AREAS } from '../src/data/utahTestOperatingAreas.ts';
 import {
@@ -323,12 +334,277 @@ test('test payment mode never exposes a live Stripe publishable key', () => {
     assert.equal(status.publishableKey, null);
     assert.equal(status.stripePublishableKeyPresent, false);
     assert.equal(status.stripeSecretKeyMode, 'missing');
+    assert.deepEqual(status.supportedRails, []);
   } finally {
     for (const [key, value] of previous) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
   }
+});
+
+const developmentPaymentEnv = {
+  NODE_ENV: 'development',
+  ENABLE_UTAH_TEST_AREA: 'true',
+  ENABLE_DEVELOPMENT_TEST_PAYMENTS: 'true',
+  ENABLE_DEVELOPMENT_PAYMENT_SIMULATION: 'true',
+  STRIPE_MODE: 'test',
+  DEVELOPMENT_TEST_ACCOUNT_UIDS: 'authorized-passenger',
+  DATABASE_URL: 'postgresql://localhost:5432/tarawa_ride_test',
+  DEVELOPMENT_TEST_DATABASE_URL:
+    'postgresql://localhost:5432/tarawa_ride_development_test',
+};
+
+const developmentPaymentContext = {
+  uid: 'authorized-passenger',
+  countryCode: 'US',
+  operatingAreaAuthorized: true,
+  databaseName: 'tarawa_ride_development_test',
+};
+
+test('authorized Utah passenger can select development payment in the test database', () => {
+  assert.equal(
+    isDevelopmentPaymentSimulationAuthorized(
+      developmentPaymentContext,
+      developmentPaymentEnv
+    ),
+    true
+  );
+});
+
+test('development payment rejects an account outside the allowlist', () => {
+  assert.equal(
+    isDevelopmentPaymentSimulationAuthorized(
+      { ...developmentPaymentContext, uid: 'unlisted-passenger' },
+      developmentPaymentEnv
+    ),
+    false
+  );
+});
+
+test('development payment is rejected in production', () => {
+  assert.equal(
+    isDevelopmentPaymentSimulationAuthorized(developmentPaymentContext, {
+      ...developmentPaymentEnv,
+      NODE_ENV: 'production',
+    }),
+    false
+  );
+});
+
+test('isolated test environment can authorize only a test-suffixed database', () => {
+  assert.equal(
+    isDevelopmentPaymentSimulationAuthorized(developmentPaymentContext, {
+      ...developmentPaymentEnv,
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgresql://localhost:5432/tarawa_ride_development_test',
+      DEVELOPMENT_TEST_DATABASE_URL: undefined,
+    }),
+    true
+  );
+});
+
+test('development payment rejects a database other than the configured test database', () => {
+  assert.equal(
+    isDevelopmentPaymentSimulationAuthorized(
+      { ...developmentPaymentContext, databaseName: 'tarawa_ride' },
+      developmentPaymentEnv
+    ),
+    false
+  );
+});
+
+test('development payment requires its explicit server-side flag', () => {
+  assert.equal(
+    isDevelopmentPaymentSimulationAuthorized(developmentPaymentContext, {
+      ...developmentPaymentEnv,
+      ENABLE_DEVELOPMENT_PAYMENT_SIMULATION: 'false',
+    }),
+    false
+  );
+});
+
+test('development payment requires an authorized active operating area', () => {
+  assert.equal(
+    isDevelopmentPaymentSimulationAuthorized(
+      { ...developmentPaymentContext, operatingAreaAuthorized: false },
+      developmentPaymentEnv
+    ),
+    false
+  );
+});
+
+test('development payment option visibility requires authentication and server authorization', () => {
+  assert.equal(isDevelopmentTestPaymentVisible(true, true), true);
+  assert.equal(isDevelopmentTestPaymentVisible(false, true), false);
+  assert.equal(isDevelopmentTestPaymentVisible(true, false), false);
+});
+
+test('US cashless payment message uses USD and does not offer AUD cash', () => {
+  assert.equal(
+    getPaymentMethodRequiredMessage('USD', false, true, false),
+    'Select Development Test Payment — No Real Money before booking a ride.'
+  );
+  assert.equal(
+    getPaymentMethodRequiredMessage('USD', false, false, false),
+    'No payment method is currently available for USD.'
+  );
+});
+
+test('Kiribati cash payment message preserves the configured AUD option', () => {
+  assert.equal(
+    getPaymentMethodRequiredMessage('AUD', true, false, false),
+    'Select Cash (AUD) before booking a ride.'
+  );
+});
+
+test('simulated ride status never records financial settlement', () => {
+  assert.equal(shouldRecordFinancialSettlement('simulated'), false);
+  assert.equal(shouldRecordFinancialSettlement('captured'), true);
+  assert.equal(shouldRecordFinancialSettlement('pending'), true);
+});
+
+const developmentRidePayment = {
+  rideCode: 'TEST-123456',
+  passengerUid: 'authorized-passenger',
+  passengerEmail: 'tester@example.test',
+  paymentMethod: 'Development Test Payment',
+  isCash: false,
+  developmentTestPaymentRequested: true,
+  developmentAuthorization: developmentPaymentContext,
+  totalUsd: 15.48,
+  currencyCode: 'USD',
+  exchangeRateToUsd: 1,
+};
+
+async function withPaymentEnvironment(overrides, operation) {
+  const keys = [
+    'NODE_ENV',
+    'STRIPE_MODE',
+    'STRIPE_SECRET_KEY',
+    'STRIPE_TEST_SECRET_KEY',
+    'DEVELOPMENT_TEST_ACCOUNT_UIDS',
+    'ENABLE_DEVELOPMENT_PAYMENT_SIMULATION',
+    'ENABLE_UTAH_TEST_AREA',
+    'ENABLE_DEVELOPMENT_TEST_PAYMENTS',
+    'DATABASE_URL',
+    'DEVELOPMENT_TEST_DATABASE_URL',
+  ];
+  const previousEnvironment = new Map(keys.map((key) => [key, process.env[key]]));
+  const previousFetch = globalThis.fetch;
+  for (const key of keys) {
+    if (Object.hasOwn(overrides, key)) {
+      if (overrides[key] === undefined) delete process.env[key];
+      else process.env[key] = overrides[key];
+    } else {
+      delete process.env[key];
+    }
+  }
+  try {
+    return await operation();
+  } finally {
+    globalThis.fetch = previousFetch;
+    for (const [key, value] of previousEnvironment) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test('authorized development ledger returns a simulated status without calling a provider', async () => {
+  await withPaymentEnvironment(developmentPaymentEnv, async () => {
+    let providerCalled = false;
+    globalThis.fetch = async () => {
+      providerCalled = true;
+      throw new Error('Provider must not be called for a simulated payment.');
+    };
+    const result = await processRidePayment(developmentRidePayment);
+    assert.equal(result.provider, 'pilot_ledger');
+    assert.equal(result.status, 'simulated');
+    assert.equal('accountOrCardNumber' in developmentRidePayment, false);
+    assert.equal('cvv' in developmentRidePayment, false);
+    assert.equal(providerCalled, false);
+  });
+});
+
+test('unauthorized development ledger request is rejected', async () => {
+  await withPaymentEnvironment(developmentPaymentEnv, async () => {
+    await assert.rejects(
+      processRidePayment({
+        ...developmentRidePayment,
+        developmentAuthorization: {
+          ...developmentPaymentContext,
+          uid: 'unlisted-passenger',
+        },
+      }),
+      (error) => error instanceof PaymentProcessingError && error.statusCode === 403
+    );
+  });
+});
+
+test('missing Stripe configuration fails closed instead of returning captured ledger payment', async () => {
+  await withPaymentEnvironment({ STRIPE_MODE: 'test' }, async () => {
+    await assert.rejects(
+      processRidePayment({ ...developmentRidePayment, developmentTestPaymentRequested: false }),
+      (error) => error instanceof PaymentProcessingError && error.statusCode === 503
+    );
+  });
+});
+
+test('failed Stripe request never falls back to a captured ledger transaction', async () => {
+  await withPaymentEnvironment(
+    { STRIPE_MODE: 'test', STRIPE_TEST_SECRET_KEY: 'sk_test_mock' },
+    async () => {
+      globalThis.fetch = async () => ({
+        ok: false,
+        status: 402,
+        json: async () => ({ error: { message: 'test decline' } }),
+      });
+      await assert.rejects(
+        processRidePayment({
+          ...developmentRidePayment,
+          developmentTestPaymentRequested: false,
+          stripePaymentMethodId: 'pm_test_mock',
+        }),
+        (error) => error instanceof PaymentProcessingError && error.statusCode === 502
+      );
+    }
+  );
+});
+
+test('unconfirmed Stripe PaymentIntent is not treated as captured', async () => {
+  await withPaymentEnvironment(
+    { STRIPE_MODE: 'test', STRIPE_TEST_SECRET_KEY: 'sk_test_mock' },
+    async () => {
+      globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ id: 'pi_test_mock', status: 'requires_action' }),
+      });
+      await assert.rejects(
+        processRidePayment({
+          ...developmentRidePayment,
+          developmentTestPaymentRequested: false,
+          stripePaymentMethodId: 'pm_test_mock',
+        }),
+        (error) => error instanceof PaymentProcessingError && error.statusCode === 402
+      );
+    }
+  );
+});
+
+test('refunds do not silently succeed in pilot ledger mode', async () => {
+  await withPaymentEnvironment({ STRIPE_MODE: 'test' }, async () => {
+    await assert.rejects(
+      processRideRefund({
+        rideCode: 'TEST-123456',
+        amountUsd: 15.48,
+        currencyCode: 'USD',
+        exchangeRateToUsd: 1,
+      }),
+      (error) => error instanceof PaymentProcessingError && error.statusCode === 503
+    );
+  });
 });
 
 test('development GPS simulation requires the backend development environment', () => {

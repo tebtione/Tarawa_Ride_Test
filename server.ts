@@ -50,6 +50,8 @@ import {
 } from './src/middleware/auth.ts';
 import {
   getPaymentProviderStatus,
+  isDevelopmentPaymentSimulationAuthorized,
+  PaymentProcessingError,
   processRidePayment,
   processRideRefund,
   verifyStripeWebhookSignature,
@@ -65,6 +67,7 @@ import {
   isValidDriverLocation,
 } from './src/lib/driverAvailability.ts';
 import { isDevelopmentLocationSimulationAllowed } from './src/lib/locationSimulation.ts';
+import { shouldRecordFinancialSettlement } from './src/lib/paymentPolicy.ts';
 import { isDriverProfilePatchAllowed } from './src/lib/driverProfile.ts';
 import { isInsideOperatingArea } from './src/lib/operatingArea.ts';
 import {
@@ -409,11 +412,31 @@ app.get('/api/health', async (_req, res) => {
   });
 });
 
-// Public non-secret payment gateway configuration (Stripe publishable key & supported Kiribati rails)
-app.get('/api/payments/config', (_req, res) => {
-  const status = getPaymentProviderStatus();
-  res.setHeader('Cache-Control', 'no-store');
-  res.json(status);
+// Authenticated capability response; simulation availability is derived server-side.
+app.get('/api/payments/config', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const countryCode = req.dbUser!.countryCode || 'KI';
+    const [country] = await db
+      .select({ currencyCode: countries.currencyCode, cashAllowed: countries.cashAllowed })
+      .from(countries)
+      .where(eq(countries.code, countryCode))
+      .limit(1);
+    const developmentAuthorization = await getDevelopmentPaymentAuthorization(req.dbUser!);
+    const status = getPaymentProviderStatus();
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.json({
+      ...status,
+      defaultCurrency: country?.currencyCode || status.defaultCurrency,
+      cashAllowed: country?.cashAllowed ?? false,
+      supportedRails: [],
+      cardPaymentsAvailable: false,
+      developmentLedgerAvailable:
+        isDevelopmentPaymentSimulationAuthorized(developmentAuthorization),
+    });
+  } catch (error) {
+    console.error('Payment configuration lookup failed:', error);
+    res.status(500).json({ error: 'Unable to load payment options.' });
+  }
 });
 
 // Stripe Webhook Receiver (verifies HMAC-SHA256 stripe-signature against STRIPE_WEBHOOK_SECRET)
@@ -2374,7 +2397,39 @@ function isCardExpiryValid(expiryRaw: string): boolean {
   return year > currentYear || (year === currentYear && month >= currentMonth);
 }
 
-async function evaluatePassengerCompliance(userRow: typeof users.$inferSelect) {
+async function getDevelopmentPaymentAuthorization(userRow: typeof users.$inferSelect) {
+  const databaseResult = await db.execute(sql`SELECT current_database() AS database_name`);
+  const databaseName = String(
+    (databaseResult.rows[0] as { database_name?: unknown } | undefined)?.database_name || ''
+  );
+  let operatingAreaAuthorized = false;
+  if (userRow.countryCode === UTAH_TEST_COUNTRY_CODE && userRow.preferredCityId != null) {
+    const [activeCity] = await db
+      .select({ id: cities.id })
+      .from(cities)
+      .where(
+        and(
+          eq(cities.id, userRow.preferredCityId),
+          eq(cities.countryCode, UTAH_TEST_COUNTRY_CODE),
+          eq(cities.isActive, true)
+        )
+      )
+      .limit(1);
+    operatingAreaAuthorized = Boolean(activeCity);
+  }
+
+  return {
+    uid: userRow.uid,
+    countryCode: userRow.countryCode,
+    operatingAreaAuthorized,
+    databaseName,
+  };
+}
+
+async function evaluatePassengerCompliance(
+  userRow: typeof users.$inferSelect,
+  knownDevelopmentAuthorization?: Awaited<ReturnType<typeof getDevelopmentPaymentAuthorization>>
+) {
   const [freshUsers, methods, countryRows] = await Promise.all([
     db.select().from(users).where(eq(users.uid, userRow.uid)).limit(1),
     db
@@ -2390,6 +2445,8 @@ async function evaluatePassengerCompliance(userRow: typeof users.$inferSelect) {
   ]);
 
   const user = freshUsers[0] || userRow;
+  const developmentAuthorization =
+    knownDevelopmentAuthorization || (await getDevelopmentPaymentAuthorization(user));
   const countryCashAllowed = countryRows[0]?.cashAllowed ?? true;
   const countryCode = user.countryCode || 'KI';
   const countryName = countryRows[0]?.name || 'selected market';
@@ -2400,11 +2457,10 @@ async function evaluatePassengerCompliance(userRow: typeof users.$inferSelect) {
   const hasVerifiedPhone = phoneCheck.valid;
 
   const defaultPaymentMethod = methods.find((m) => m.isDefault) || methods[0] || null;
-  const hasLinkedCard = methods.length > 0;
-  const hasDevelopmentTestLedger =
-    countryCode === UTAH_TEST_COUNTRY_CODE &&
-    canUseOperatingCountry(user.uid, countryCode) &&
-    getPaymentProviderStatus().mode === 'pilot_ledger';
+  const hasLinkedCard = false;
+  const hasDevelopmentTestLedger = isDevelopmentPaymentSimulationAuthorized(
+    developmentAuthorization
+  );
 
   const missingRequirements: string[] = [];
   if (!hasFullName) missingRequirements.push('Passenger full name');
@@ -2428,6 +2484,7 @@ async function evaluatePassengerCompliance(userRow: typeof users.$inferSelect) {
       uploadedDocCount: 0,
       hasLinkedCard,
       cashAllowed: countryCashAllowed,
+      developmentTestPaymentAvailable: hasDevelopmentTestLedger,
       defaultPaymentMethod,
       isReadyToRide: hasFullName && hasVerifiedPhone && (hasLinkedCard || countryCashAllowed || hasDevelopmentTestLedger),
       missingRequirements,
@@ -2626,6 +2683,17 @@ app.get('/api/passenger/payment-methods', requireAuth, async (req: AuthRequest, 
 
 app.post('/api/passenger/payment-methods', requireAuth, async (req: AuthRequest, res) => {
   try {
+    if (req.body?.providerType === 'anz_pacific') {
+      return res.status(400).json({
+        error: 'ANZ Pacific payments are not configured for this application.',
+      });
+    }
+    if (req.body?.providerType === 'card') {
+      return res.status(503).json({
+        error: 'Secure provider-hosted card linking is unavailable. No card was saved.',
+      });
+    }
+
     const {
       providerType,
       accountOrCardNumber,
@@ -2636,7 +2704,10 @@ app.post('/api/passenger/payment-methods', requireAuth, async (req: AuthRequest,
       makeDefault = true,
     } = req.body;
 
-    if (providerType !== 'anz_pacific' && providerType !== 'card') {
+    if (providerType === 'anz_pacific') {
+      return res.status(400).json({ error: 'ANZ Pacific payments are not configured for this application.' });
+    }
+    if (providerType !== 'card') {
       return res.status(400).json({ error: 'Choose Credit/Debit Card or ANZ Pacific.' });
     }
 
@@ -2840,6 +2911,25 @@ async function settleRideEarningsTx(
   driverUid: string | null | undefined,
   options: { incrementTrips?: boolean } = {}
 ) {
+  if (!shouldRecordFinancialSettlement(ride.paymentStatus)) {
+    let updatedDriver: typeof drivers.$inferSelect | null = null;
+    if (driverUid) {
+      const [driver] = await tx.select().from(drivers).where(eq(drivers.uid, driverUid)).limit(1);
+      if (driver) {
+        updatedDriver = driver;
+        if (options.incrementTrips) {
+          const [updated] = await tx
+            .update(drivers)
+            .set({ totalTrips: driver.totalTrips + 1, updatedAt: new Date() })
+            .where(eq(drivers.id, driver.id))
+            .returning();
+          updatedDriver = updated || driver;
+        }
+      }
+    }
+    return { alreadySettled: true, creditedUsd: 0, updatedDriver };
+  }
+
   const existingLedger = await tx
     .select({ id: financialLedger.id })
     .from(financialLedger)
@@ -3069,7 +3159,11 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
     }
 
     // STRICT SERVER-SIDE PASSENGER PROFILE & PAYMENT GATE (Supports Cash AUD + Linked Cards/Stripe)
-    const passengerStatus = await evaluatePassengerCompliance(activeUser);
+    const developmentAuthorization = await getDevelopmentPaymentAuthorization(activeUser);
+    const passengerStatus = await evaluatePassengerCompliance(
+      activeUser,
+      developmentAuthorization
+    );
     if (!passengerStatus.compliance.isReadyToRide) {
       return res.status(403).json({
         error: 'Complete your passenger name, verified phone number, and eligible test payment method before booking.',
@@ -3078,14 +3172,23 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
       });
     }
 
+    const paymentChoice = String(paymentMethod || '').trim().toLowerCase();
+    const requestedDevelopmentTestPayment = paymentChoice === 'development_test_ledger';
     const requestedCash =
-      String(paymentMethod || '').trim().toLowerCase() === 'cash' ||
-      String(paymentMethod || '').trim().toLowerCase() === 'cash (aud)';
+      paymentChoice === 'cash' ||
+      paymentChoice === `cash (${country.currencyCode.toLowerCase()})`;
 
-    let resolvedPaymentLabel = 'Cash (AUD)';
+    let resolvedPaymentLabel = '';
     let isCashPayment = false;
 
-    if (requestedCash) {
+    if (requestedDevelopmentTestPayment) {
+      if (!passengerStatus.compliance.developmentTestPaymentAvailable) {
+        return res.status(403).json({
+          error: 'Development Test Payment is not authorized for this account or environment.',
+        });
+      }
+      resolvedPaymentLabel = 'Development Test Payment';
+    } else if (requestedCash) {
       if (!country.cashAllowed) {
         return res.status(400).json({
           error: 'Cash payments are currently disabled in this market. Please select a linked card.',
@@ -3109,18 +3212,17 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
         if (country.cashAllowed) {
           isCashPayment = true;
           resolvedPaymentLabel = `Cash (${country.currencyCode})`;
-        } else if (
-          country.code === UTAH_TEST_COUNTRY_CODE &&
-          canUseOperatingCountry(activeUser.uid, country.code) &&
-          getPaymentProviderStatus().mode === 'pilot_ledger'
-        ) {
-          resolvedPaymentLabel = 'Development Test Ledger';
         } else {
           return res.status(403).json({
             error: 'Add a payment method configured for Stripe test mode before booking a ride.',
           });
         }
       } else {
+        if (selectedCard.providerType === 'anz_pacific') {
+          return res.status(400).json({
+            error: 'ANZ Pacific payments are not configured for this application.',
+          });
+        }
         if (
           selectedCard.providerType === 'card' &&
           selectedCard.expiry &&
@@ -3263,6 +3365,8 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
       passengerEmail: activeUser.email,
       paymentMethod: resolvedPaymentLabel,
       isCash: isCashPayment,
+      developmentTestPaymentRequested: requestedDevelopmentTestPayment,
+      developmentAuthorization,
       totalUsd: totalPaidUsd,
       currencyCode: country.currencyCode,
       exchangeRateToUsd: country.exchangeRateToUsd,
@@ -3342,7 +3446,12 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const paymentReceipt = {
-      status: ride.paymentStatus === 'captured' ? 'paid' : 'cash_on_arrival',
+      status:
+        ride.paymentStatus === 'captured'
+          ? 'paid'
+          : ride.paymentStatus === 'simulated'
+            ? 'simulated'
+            : 'cash_on_arrival',
       provider: chargeResult.provider,
       transactionRef: chargeResult.transactionRef,
       clientSecret: chargeResult.clientSecret || null,
@@ -3350,7 +3459,11 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
       totalPaidUsd,
       driverEarningsUsd: ride.driverEarningsUsd,
       paidAt: new Date().toISOString(),
-      settlementStage: isCashPayment ? 'cash_collected_at_dropoff' : 'paid_ready_for_driver',
+      settlementStage: requestedDevelopmentTestPayment
+        ? 'simulated_no_financial_transaction'
+        : isCashPayment
+          ? 'cash_collected_at_dropoff'
+          : 'paid_ready_for_driver',
     };
 
     broadcastToParticipants('ride:created', redactRidePinForDriver(ride), [ride.passengerUid], {
@@ -3361,6 +3474,9 @@ app.post('/api/rides', requireAuth, async (req: AuthRequest, res) => {
     });
     res.status(201).json({ ride, paymentReceipt });
   } catch (error) {
+    if (error instanceof PaymentProcessingError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
     console.error('Failed to create ride:', error);
     res.status(500).json({ error: 'Unable to book ride right now. Please try again.' });
   }
@@ -3525,9 +3641,6 @@ app.post('/api/rides/:id/cancel', requireAuth, async (req: AuthRequest, res) => 
         .update(rides)
         .set({
           status: 'cancelled',
-          ...(ride.paymentStatus === 'captured' || ride.paymentStatus === 'authorized'
-            ? { paymentStatus: 'refunded' }
-            : {}),
         })
         .where(and(eq(rides.id, rideId), ne(rides.status, 'cancelled'), ne(rides.status, 'completed')))
         .returning();
@@ -3610,6 +3723,14 @@ app.post('/api/rides/:id/cancel', requireAuth, async (req: AuthRequest, res) => 
         currencyCode: ride.currencyCode,
         exchangeRateToUsd: ride.exchangeRate,
       });
+      if (refundSummary.ok) {
+        const [refundedRide] = await db
+          .update(rides)
+          .set({ paymentStatus: 'refunded' })
+          .where(and(eq(rides.id, ride.id), eq(rides.paymentStatus, ride.paymentStatus)))
+          .returning();
+        if (refundedRide) cancelResult.cancelledRide = refundedRide;
+      }
     }
 
     if (cancelResult.didTransition && Number(ride.pointsRedeemed || 0) > 0) {
@@ -4882,7 +5003,12 @@ app.post('/api/driver/rides/:id/accept', requireAuth, async (req: AuthRequest, r
           status: 'accepted',
           driverUid: lockedDriver.uid,
           driverName: lockedDriver.fullName,
-          paymentStatus: isCashRide ? 'pending' : 'captured',
+          paymentStatus:
+            existingRows[0].paymentStatus === 'simulated'
+              ? 'simulated'
+              : isCashRide
+                ? 'pending'
+                : 'captured',
         })
         .where(and(eq(rides.id, rideId), eq(rides.status, 'requested')))
         .returning();
@@ -5056,7 +5182,12 @@ app.post('/api/driver/rides/:id/status', requireAuth, async (req: AuthRequest, r
         .set({
           status: nextStatus,
           ...(isStartingWithPin ? { pinVerifiedAt: new Date() } : {}),
-          ...(isCompleting ? { completedAt: new Date(), paymentStatus: 'captured' } : {}),
+          ...(isCompleting
+            ? {
+                completedAt: new Date(),
+                paymentStatus: ride.paymentStatus === 'simulated' ? 'simulated' : 'captured',
+              }
+            : {}),
         })
         .where(and(eq(rides.id, rideId), eq(rides.status, ride.status)))
         .returning();
@@ -5811,6 +5942,12 @@ app.post('/api/admin/rides/:id/refund', requireAuth, requireAdmin, async (req: A
     const found = await db.select().from(rides).where(eq(rides.id, rideId)).limit(1);
     const ride = found[0];
     if (!ride) return res.status(404).json({ error: 'Ride not found.' });
+    if (ride.paymentStatus === 'simulated') {
+      return res.status(409).json({ error: 'A simulated payment has no financial transaction to refund.' });
+    }
+    if (ride.paymentMethod.toLowerCase().includes('cash')) {
+      return res.status(409).json({ error: 'Cash payments must be settled or refunded directly between participants.' });
+    }
     if (ride.paymentStatus === 'refunded') {
       return res.status(400).json({ error: 'Ride has already been refunded.' });
     }

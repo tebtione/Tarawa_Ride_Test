@@ -292,30 +292,21 @@ export function PassengerVerificationGate({
         )}
       </section>
 
-      {/* STEP 2: LINK PAYMENT CARD (UBER-LIKE AUTO-PAY) */}
+      {/* STEP 2: PAYMENT AVAILABILITY */}
       <section className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5">
             <CreditCard className="w-4 h-4 text-teal-700 dark:text-teal-400 mt-1 shrink-0" />
             <div>
               <h2 className="text-base font-bold text-slate-950 dark:text-white">
-                Step 2 · Link Payment Card (Automatic Ride Billing)
+                Step 2 · Payment Availability
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Fares are pre-authorized when you request a ride and charged automatically upon
-                arrival. Cancelled rides release holds automatically.
+                Payment options depend on the selected operating area's policy and secure provider availability.
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowCardModal(true)}
-            className="min-h-[44px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{cardComplete ? 'Add Another Card' : 'Link Payment Card'}</span>
-          </button>
         </div>
 
         {paymentMethods.length > 0 ? (
@@ -326,13 +317,9 @@ export function PassengerVerificationGate({
                 className="p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 flex items-center justify-between gap-3 text-xs"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  {pm.providerType === 'anz_pacific' ? (
-                    <Landmark className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                  ) : (
-                    <CreditCard className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                  )}
+                  <CreditCard className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
                   <div className="min-w-0">
-                    <p className="font-bold text-slate-950 dark:text-white truncate">{pm.label}</p>
+                    <p className="font-bold text-slate-950 dark:text-white truncate">Stored payment reference</p>
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
                       {pm.holderName}
                       {pm.expiry ? ` · Exp ${pm.expiry}` : ''}
@@ -340,7 +327,7 @@ export function PassengerVerificationGate({
                   </div>
                 </div>
                 <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 shrink-0">
-                  {pm.isDefault ? 'Default · Auto-Pay' : 'Linked'}
+                  Stored reference · not chargeable
                 </span>
               </div>
             ))}
@@ -350,8 +337,8 @@ export function PassengerVerificationGate({
             <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0" />
             <span>
               {cashAllowed
-                ? `Cash (${selectedCountry.currencyCode}) is enabled for ${selectedCity.name} rides. You can also link a Visa, Mastercard, Amex, or ANZ Pacific card anytime for automatic instant billing.`
-                : 'No payment card linked yet. Add a Visa, Mastercard, Amex, or ANZ Pacific card to activate ride booking.'}
+                ? `Cash (${selectedCountry.currencyCode}) is enabled for ${selectedCity.name} rides. Secure card payments are unavailable.`
+                : 'Secure card payments are unavailable. An authorized development test payment may be offered in passenger booking.'}
             </span>
           </div>
         )}

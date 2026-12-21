@@ -703,23 +703,14 @@ export function AccountView({
                   <span>Payment Wallet</span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Manage linked ANZ Pacific accounts and Visa or Mastercard cards.
+                  Secure provider-hosted card payments are unavailable. Existing references are not chargeable.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowLinkModal(true)}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add Card</span>
-              </button>
             </div>
 
             {paymentMethods.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400 py-3">
-                No payment card linked yet. Add a Visa, Mastercard, Amex, or ANZ Pacific card for
-                automatic ride checkout.
+                No secure card payment method is available.
               </p>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -730,17 +721,17 @@ export function AccountView({
                   >
                     <div className="min-w-0">
                       <p className="font-semibold text-slate-950 dark:text-white truncate">
-                        {pm.label}
+                        Stored payment reference
                       </p>
                       <p className="text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                        {pm.holderName} · {pm.cardBrand}
+                        Stored only · not chargeable · {pm.cardBrand}
                         {pm.expiry ? ` · Exp ${pm.expiry}` : ''}
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {pm.isDefault ? (
                         <span className="text-xs font-semibold text-teal-700 dark:text-teal-400">
-                          Default
+                          Stored only
                         </span>
                       ) : (
                         <button
