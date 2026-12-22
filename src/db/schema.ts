@@ -1,13 +1,16 @@
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import {
   boolean,
+  check,
   doublePrecision,
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   serial,
   text,
   timestamp,
+  unique,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
@@ -28,6 +31,20 @@ export const users = pgTable('users', {
   avatarUrl: text('avatar_url').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const googleIdentityLinks = pgTable('google_identity_links', {
+  firebaseUid: text('firebase_uid').notNull(),
+  canonicalUid: text('canonical_uid').notNull().references(() => users.uid, { onDelete: 'restrict' }),
+  verifiedEmail: text('verified_email').notNull(),
+  firebaseProjectId: text('firebase_project_id').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.firebaseProjectId, table.firebaseUid] }),
+  unique('google_identity_links_project_canonical_key').on(table.firebaseProjectId, table.canonicalUid),
+  check('google_identity_links_project_not_blank', sql`length(trim(${table.firebaseProjectId})) > 0`),
+  check('google_identity_links_uid_not_blank', sql`length(trim(${table.firebaseUid})) > 0`),
+]);
 
 export const userCredentials = pgTable('user_credentials', {
   id: serial('id').primaryKey(),

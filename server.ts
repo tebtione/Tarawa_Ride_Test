@@ -10,6 +10,8 @@ import { and, desc, eq, gte, ilike, inArray, isNull, lt, ne, or, sql } from 'dri
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
+import { canChangeUserRole } from './src/lib/authorization.ts';
+import { registerCanonicalUser, updateCanonicalProfile } from './src/lib/accountRegistration.ts';
 import {
   cities,
   commissionRules,
@@ -1459,55 +1461,22 @@ app.post('/api/auth/email/register', authRateLimiter, async (req, res) => {
       formattedPhone = phoneCheck.formatted;
     }
 
-    const [existingCred, existingUser] = await Promise.all([
-      db
-        .select()
-        .from(userCredentials)
-        .where(eq(userCredentials.emailNormalized, emailNormalized))
-        .limit(1),
-      db
-        .select()
-        .from(users)
-        .where(ilike(users.email, emailNormalized))
-        .limit(1),
-    ]);
-
-    if (existingCred[0]) {
-      return res.status(409).json({
-        error: 'An account with this email already exists. Please sign in instead.',
-      });
-    }
-    if (existingUser[0]) {
-      return res.status(409).json({
-        error: 'This email is already registered with Gmail. Please use Sign in with Gmail.',
-      });
-    }
-
     const uid = `em_${crypto.randomBytes(12).toString('hex')}`;
     const referralCode = `TRW-${uid.slice(3, 9).toUpperCase()}`;
-
-    const [createdUser] = await db
-      .insert(users)
-      .values({
-        uid,
-        email: emailNormalized,
-        fullName,
-        phone: formattedPhone,
-        role: 'passenger',
-        countryCode: 'KI',
-        preferredLanguage: 'en',
-        preferredCurrency: 'AUD',
-        referralCode,
-      })
-      .returning();
-
-    await db.insert(userCredentials).values({
-      userUid: uid,
+    const createdUser = await registerCanonicalUser({
+      uid,
+      email: emailNormalized,
+      fullName,
+      phone: formattedPhone,
+      referralCode,
       authMethod: 'email',
       emailNormalized,
       phoneNormalized: formattedPhone,
       passwordHash: hashPassword(password),
     });
+    if (!createdUser) {
+      return res.status(409).json({ error: 'An account with this email or phone already exists. Please sign in instead.' });
+    }
 
     const payload = await buildCustomAuthPayload(createdUser, 'email');
     setSessionCookie(res, payload.token, req);
@@ -1580,52 +1549,27 @@ app.post('/api/auth/phone/register', authRateLimiter, async (req, res) => {
     }
 
     const phoneNormalized = phoneCheck.formatted;
-    const [existingCred, existingUser] = await Promise.all([
-      db
-        .select()
-        .from(userCredentials)
-        .where(eq(userCredentials.phoneNormalized, phoneNormalized))
-        .limit(1),
-      db
-        .select()
-        .from(users)
-        .where(eq(users.phone, phoneNormalized))
-        .limit(1),
-    ]);
-
-    if (existingCred[0] || existingUser[0]) {
-      return res.status(409).json({
-        error: 'This Kiribati phone number is already registered. Please sign in or use Find my account.',
-      });
-    }
-
     const uid = `ph_${crypto.randomBytes(12).toString('hex')}`;
     const digitsOnly = phoneNormalized.replace(/\D/g, '');
     const placeholderEmail = `ki-${digitsOnly}@phone.tarawaride.ki`;
     const referralCode = `TRW-${uid.slice(3, 9).toUpperCase()}`;
 
-    const [createdUser] = await db
-      .insert(users)
-      .values({
-        uid,
-        email: placeholderEmail,
-        fullName,
-        phone: phoneNormalized,
-        role: 'passenger',
-        countryCode: 'KI',
-        preferredLanguage: 'en',
-        preferredCurrency: 'AUD',
-        referralCode,
-      })
-      .returning();
-
-    await db.insert(userCredentials).values({
-      userUid: uid,
+    const createdUser = await registerCanonicalUser({
+      uid,
+      email: placeholderEmail,
+      fullName,
+      phone: phoneNormalized,
+      referralCode,
       authMethod: 'phone',
       emailNormalized: '',
       phoneNormalized,
       passwordHash: hashPassword(password),
     });
+    if (!createdUser) {
+      return res.status(409).json({
+        error: 'This Kiribati phone number is already registered. Please sign in or use Find my account.',
+      });
+    }
 
     const payload = await buildCustomAuthPayload(createdUser, 'phone');
     setSessionCookie(res, payload.token, req);
@@ -1826,18 +1770,13 @@ app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
       .where(eq(drivers.uid, dbUser.uid))
       .limit(1);
 
-    const isVerifiedGoogleOwner =
-      req.authMethod === 'google' &&
-      (req.user?.email || '').toLowerCase() === OWNER_EMAIL.toLowerCase();
-
     res.json({
       user: dbUser,
       driverProfile: driverRows[0] || null,
       authMethod: req.authMethod || 'google',
       isOwner:
         dbUser.role === 'owner' ||
-        dbUser.role === 'admin' ||
-        isVerifiedGoogleOwner,
+        dbUser.role === 'admin',
     });
   } catch (error) {
     console.error('Failed to load profile:', error);
@@ -1947,48 +1886,14 @@ app.patch('/api/me/profile', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const uid = req.dbUser!.uid;
-    if (updates.phone && updates.phone !== req.dbUser!.phone) {
-      const [existingUser] = await db
-        .select({ uid: users.uid })
-        .from(users)
-        .where(and(eq(users.phone, updates.phone), ne(users.uid, uid)))
-        .limit(1);
-      if (existingUser) {
-        return res.status(409).json({ error: 'That phone number is already linked to another account.' });
-      }
-
-      if (req.authMethod === 'phone') {
-        const [existingCredential] = await db
-          .select({ userUid: userCredentials.userUid })
-          .from(userCredentials)
-          .where(and(eq(userCredentials.phoneNormalized, updates.phone), ne(userCredentials.userUid, uid)))
-          .limit(1);
-        if (existingCredential) {
-          return res.status(409).json({ error: 'That phone number is already linked to another account.' });
-        }
-      }
+    const result = await updateCanonicalProfile(uid, updates, req.authMethod === 'phone');
+    if (result.conflict) {
+      return res.status(409).json({ error: 'That phone number is already linked to another account.' });
     }
-
-    const updatedUser = await db.transaction(async (tx) => {
-      const [updated] = await tx
-        .update(users)
-        .set(updates)
-        .where(eq(users.uid, uid))
-        .returning();
-
-      if (updates.phone !== undefined && req.authMethod === 'phone') {
-        await tx
-          .update(userCredentials)
-          .set({ phoneNormalized: updates.phone })
-          .where(eq(userCredentials.userUid, uid));
-      }
-      return updated;
-    });
-
-    if (!updatedUser) {
+    if (!result.user) {
       return res.status(404).json({ error: 'Your account profile could not be found.' });
     }
-    return res.json({ user: updatedUser });
+    return res.json({ user: result.user });
   } catch (error) {
     console.error('Failed to update profile:', error);
     return res.status(500).json({ error: 'Unable to save profile changes right now.' });
@@ -4268,8 +4173,7 @@ app.get('/api/driver/workspace', requireAuth, async (req: AuthRequest, res) => {
     const driverCompliance = await evaluateDriverCompliance(req.dbUser!.uid);
     const isAdminOrOwner =
       req.dbUser!.role === 'admin' ||
-      req.dbUser!.role === 'owner' ||
-      (req.user?.email || '').toLowerCase() === OWNER_EMAIL.toLowerCase();
+      req.dbUser!.role === 'owner';
     const canViewOpenRequests =
       isAdminOrOwner ||
       Boolean(
@@ -5126,7 +5030,7 @@ app.post('/api/driver/rides/:id/status', requireAuth, async (req: AuthRequest, r
     const ride = found[0];
     if (!ride) return res.status(404).json({ error: 'Ride not found.' });
 
-    const isOwner = req.dbUser!.role === 'owner' || (req.user?.email || '').toLowerCase() === OWNER_EMAIL.toLowerCase();
+    const isOwner = req.dbUser!.role === 'owner';
     if (ride.driverUid !== req.dbUser!.uid && !isOwner) {
       return res.status(403).json({ error: 'Only the assigned driver can advance this trip.' });
     }
@@ -6167,6 +6071,9 @@ app.patch('/api/admin/users/:id/role', requireAuth, requireAdmin, async (req: Au
     const targetRows = await db.select().from(users).where(eq(users.id, id)).limit(1);
     if (!targetRows[0]) {
       return res.status(404).json({ error: 'User not found.' });
+    }
+    if (!canChangeUserRole(req.dbUser!.role, targetRows[0].role, String(role))) {
+      return res.status(403).json({ error: 'Only an owner can change administrator or owner roles.' });
     }
     if (
       targetRows[0].email.toLowerCase() === OWNER_EMAIL.toLowerCase() &&

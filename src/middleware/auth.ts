@@ -1,10 +1,10 @@
 import crypto from 'crypto';
 import { NextFunction, Request, Response } from 'express';
 import { DecodedIdToken } from 'firebase-admin/auth';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { db, isTransientDbError, withDbRetry } from '../db/index.ts';
-import { users } from '../db/schema.ts';
+import { googleIdentityLinks, users } from '../db/schema.ts';
 
 export class DbUnavailableError extends Error {
   constructor(message = 'Database is starting up. Please try again in a moment.', cause?: unknown) {
@@ -184,52 +184,20 @@ export interface AuthRequest extends Request {
 
 export async function getOrCreateUser(
   uid: string,
-  email: string,
-  fullName?: string,
-  avatarUrl?: string
+  projectId: string
 ) {
   try {
     return await withDbRetry(async () => {
-      const isOwner = email.toLowerCase() === OWNER_EMAIL.toLowerCase();
-      const cleanCode = `TRW-${uid.slice(0, 6).toUpperCase()}`;
-
-      const existing = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
-      if (existing.length > 0) {
-        const updates: Partial<typeof users.$inferInsert> = { email };
-        if (isOwner && existing[0].role !== 'owner') {
-          updates.role = 'owner';
-        }
-        if (fullName && existing[0].fullName === 'Traveler') {
-          updates.fullName = fullName;
-        }
-        if (avatarUrl && !existing[0].avatarUrl) {
-          updates.avatarUrl = avatarUrl;
-        }
-        const updated = await db
-          .update(users)
-          .set(updates)
-          .where(eq(users.uid, uid))
-          .returning();
-        return updated[0];
-      }
-
-      const inserted = await db
-        .insert(users)
-        .values({
-          uid,
-          email,
-          fullName: fullName || email.split('@')[0] || 'Traveler',
-          role: isOwner ? 'owner' : 'passenger',
-          referralCode: cleanCode,
-          avatarUrl: avatarUrl || '',
-        })
-        .onConflictDoUpdate({
-          target: users.uid,
-          set: { email },
-        })
-        .returning();
-
-      return inserted[0];
+      const [linked] = await db
+        .select({ user: users })
+        .from(googleIdentityLinks)
+        .innerJoin(users, eq(users.uid, googleIdentityLinks.canonicalUid))
+        .where(and(
+          eq(googleIdentityLinks.firebaseProjectId, projectId),
+          eq(googleIdentityLinks.firebaseUid, uid)
+        ))
+        .limit(1);
+      return linked?.user ?? null;
     });
   } catch (error) {
     console.error('Database user upsert failed:', error);
@@ -280,6 +248,7 @@ export async function verifyAuthToken(token: string): Promise<{
   }
 
   // 2. Firebase Google ID Token
+  if (process.env.FIREBASE_AUTH_EMULATOR_HOST) return null;
   let decoded: DecodedIdToken;
   try {
     decoded = await adminAuth.verifyIdToken(clean);
@@ -287,12 +256,24 @@ export async function verifyAuthToken(token: string): Promise<{
     return null;
   }
 
+  const emailVerified = decoded.email_verified === true;
+  const projectId = adminAuth.app.options.projectId;
+  if (
+    !projectId ||
+    decoded.aud !== projectId ||
+    decoded.iss !== `https://securetoken.google.com/${projectId}` ||
+    decoded.firebase?.sign_in_provider !== 'google.com' ||
+    !emailVerified ||
+    !decoded.email
+  ) {
+    return null;
+  }
+
   const dbUser = await getOrCreateUser(
     decoded.uid,
-    decoded.email || '',
-    decoded.name,
-    decoded.picture
+    projectId
   );
+  if (!dbUser) return null;
   return {
     authMethod: 'google',
     user: decoded,
@@ -466,10 +447,7 @@ export const requireAdmin = async (
     return res.status(401).json({ error: 'Authentication required.' });
   }
   const role = req.dbUser.role;
-  const isVerifiedGoogleOwner =
-    req.authMethod === 'google' &&
-    (req.user?.email || '').toLowerCase() === OWNER_EMAIL.toLowerCase();
-  if (role !== 'owner' && role !== 'admin' && !isVerifiedGoogleOwner) {
+  if (role !== 'owner' && role !== 'admin') {
     return res.status(403).json({ error: 'Administrator permissions required.' });
   }
   next();
