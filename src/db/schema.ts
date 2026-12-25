@@ -19,6 +19,7 @@ export const users = pgTable('users', {
   email: text('email').notNull(),
   fullName: text('full_name').notNull().default('Traveler'),
   phone: text('phone').notNull().default(''),
+  sessionVersion: integer('session_version').notNull().default(1),
   role: text('role').notNull().default('passenger'), // 'passenger' | 'driver' | 'admin' | 'owner'
   countryCode: text('country_code').notNull().default('KI'),
   preferredCityId: integer('preferred_city_id'),
@@ -45,6 +46,68 @@ export const googleIdentityLinks = pgTable('google_identity_links', {
   check('google_identity_links_project_not_blank', sql`length(trim(${table.firebaseProjectId})) > 0`),
   check('google_identity_links_uid_not_blank', sql`length(trim(${table.firebaseUid})) > 0`),
 ]);
+
+export const identityApprovalRequests = pgTable('identity_approval_requests', {
+  id: serial('id').primaryKey(),
+  firebaseProjectId: text('firebase_project_id').notNull(),
+  firebaseUid: text('firebase_uid').notNull(),
+  canonicalUid: text('canonical_uid').notNull(),
+  status: text('status').notNull().default('pending'),
+  requestedByUid: text('requested_by_uid').notNull(),
+  reviewedByUid: text('reviewed_by_uid'),
+  evidenceType: text('evidence_type').notNull(),
+  evidenceFingerprint: text('evidence_fingerprint').notNull(),
+  rejectionReason: text('rejection_reason').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  reviewedAt: timestamp('reviewed_at'),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  unique('identity_approval_project_uid_unique').on(table.firebaseProjectId, table.firebaseUid),
+]);
+
+export const identityApprovalAudit = pgTable('identity_approval_audit', {
+  id: serial('id').primaryKey(),
+  requestId: integer('request_id').notNull(),
+  actorUid: text('actor_uid').notNull(),
+  action: text('action').notNull(),
+  firebaseProjectId: text('firebase_project_id').notNull(),
+  firebaseUidFingerprint: text('firebase_uid_fingerprint').notNull(),
+  canonicalUid: text('canonical_uid').notNull(),
+  detailsFingerprint: text('details_fingerprint').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const accountDeletionJobs = pgTable('account_deletion_jobs', {
+  id: serial('id').primaryKey(),
+  canonicalUid: text('canonical_uid').notNull(),
+  status: text('status').notNull().default('pending'),
+  retentionReason: text('retention_reason').notNull().default('ride_financial_safety_and_audit_retention'),
+  requestedByUid: text('requested_by_uid'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  completedAt: timestamp('completed_at'),
+});
+
+export const accountDeletionIdentityOutbox = pgTable('account_deletion_identity_outbox', {
+  id: serial('id').primaryKey(),
+  jobId: integer('job_id').notNull(),
+  firebaseProjectId: text('firebase_project_id').notNull(),
+  firebaseUidFingerprint: text('firebase_uid_fingerprint').notNull(),
+  action: text('action').notNull().default('revoke'),
+  status: text('status').notNull().default('pending'),
+  attemptCount: integer('attempt_count').notNull().default(0),
+  lastError: text('last_error').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const authSessionRevocations = pgTable('auth_session_revocations', {
+  sessionId: text('session_id').primaryKey(),
+  canonicalUid: text('canonical_uid').notNull(),
+  revokedByUid: text('revoked_by_uid'),
+  reason: text('reason').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
 
 export const userCredentials = pgTable('user_credentials', {
   id: serial('id').primaryKey(),

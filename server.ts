@@ -6,12 +6,16 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { WebSocketServer, WebSocket } from 'ws';
+import type { DecodedIdToken } from 'firebase-admin/auth';
 import { and, desc, eq, gte, ilike, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
+import { canRunRehearsalStartup } from './src/lib/startupIsolation.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { canChangeUserRole } from './src/lib/authorization.ts';
-import { registerCanonicalUser, updateCanonicalProfile } from './src/lib/accountRegistration.ts';
+import { provisionGooglePassenger, registerCanonicalUser, updateCanonicalProfile } from './src/lib/accountRegistration.ts';
+import { verifyTrustedGoogleToken } from './src/lib/firebaseTokenVerification.ts';
+import { approveIdentityMapping, requestIdentityMapping } from './src/lib/identityMappingTransactions.ts';
 import {
   cities,
   commissionRules,
@@ -19,6 +23,11 @@ import {
   driverDocuments,
   drivers,
   financialLedger,
+  accountDeletionJobs,
+  accountDeletionIdentityOutbox,
+  googleIdentityLinks,
+  identityApprovalAudit,
+  identityApprovalRequests,
   operatingExpenses,
   passengerDocuments,
   passengerPaymentMethods,
@@ -1419,6 +1428,8 @@ async function buildCustomAuthPayload(
     phone: dbUser.phone || undefined,
     name: dbUser.fullName,
     authMethod,
+    sessionId: crypto.randomUUID(),
+    sessionVersion: dbUser.sessionVersion ?? 1,
   });
 
   return {
@@ -1428,6 +1439,98 @@ async function buildCustomAuthPayload(
     isOwner: dbUser.role === 'owner' || dbUser.role === 'admin',
   };
 }
+
+app.post('/api/auth/google/register-passenger', authRateLimiter, async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const projectId = adminAuth.app.options.projectId;
+    const decoded = await verifyTrustedGoogleToken(token, projectId, (value, checkRevoked) =>
+      adminAuth.verifyIdToken(value, checkRevoked)
+    );
+    if (!decoded || !projectId || decoded.email_verified !== true || !decoded.email) {
+      return res.status(401).json({ error: 'Unable to verify your Gmail identity.' });
+    }
+    const created = await provisionGooglePassenger({
+      firebaseProjectId: projectId,
+      firebaseUid: decoded.uid,
+      verifiedEmail: decoded.email,
+      fullName: String(decoded.name || '').trim().slice(0, 100),
+      avatarUrl: String(decoded.picture || '').trim().slice(0, 2048),
+    });
+    if (!created) {
+      return res.status(409).json({
+        error: 'An existing account may match this Gmail identity. Use approved account recovery before linking.',
+        code: 'existing_account_recovery_required',
+      });
+    }
+    const payload = await buildCustomAuthPayload(created, 'email');
+    setSessionCookie(res, payload.token, req);
+    return res.status(201).json(payload);
+  } catch (error) {
+    console.error('Google passenger provisioning failed:', error);
+    return res.status(503).json({ error: 'Account recovery approval is temporarily unavailable.' });
+  }
+});
+
+app.post('/api/auth/identity-mappings/request', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    if (req.authMethod !== 'google' || !req.user || !('uid' in req.user)) {
+      return res.status(403).json({ error: 'Approved identity mapping requires a verified Gmail sign-in.' });
+    }
+    const canonicalUid = String(req.body?.canonicalUid || '').trim();
+    if (!canonicalUid) return res.status(400).json({ error: 'Canonical account UID is required.' });
+    const decoded = req.user as DecodedIdToken;
+    const projectId = adminAuth.app.options.projectId;
+    if (!projectId) return res.status(503).json({ error: 'Firebase project configuration is unavailable.' });
+    const proof = {
+      projectId,
+      firebaseUid: decoded.uid,
+      emailVerified: decoded.email_verified === true,
+      verifiedEmail: decoded.email,
+      provider: 'google.com' as const,
+      issuer: `https://securetoken.google.com/${projectId}`,
+      audience: projectId,
+      evidenceType: 'existing-canonical-session' as const,
+    };
+    const result = await requestIdentityMapping({
+      proof,
+      canonicalUid,
+      requesterUid: req.dbUser!.uid,
+      trustedProjectId: projectId,
+    });
+    if (!result.ok) return res.status(409).json({ error: 'The identity mapping could not be requested.', code: result.reason });
+    return res.status(202).json({ requestId: result.requestId, status: result.status });
+  } catch (error) {
+    console.error('Identity mapping request failed:', error);
+    return res.status(503).json({ error: 'Identity approval is temporarily unavailable.' });
+  }
+});
+
+app.post('/api/admin/identity-mappings/approve', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    if (req.authMethod !== 'google') {
+      return res.status(403).json({ error: 'Independent identity approval requires an approved Gmail administrator session.' });
+    }
+    const requestId = Number(req.body?.requestId);
+    if (!Number.isInteger(requestId) || requestId <= 0) {
+      return res.status(400).json({ error: 'Valid identity request ID is required.' });
+    }
+    const projectId = adminAuth.app.options.projectId;
+    if (!projectId) return res.status(503).json({ error: 'Firebase project configuration is unavailable.' });
+    const result = await approveIdentityMapping({
+      requestId,
+      reviewerUid: req.dbUser!.uid,
+      evidenceType: 'independent-admin-review',
+      trustedProjectId: projectId,
+    });
+    if (!result.ok) return res.status(403).json({ error: 'Identity mapping approval was denied.', code: result.reason });
+    return res.json({ ok: true, requestId });
+  } catch (error) {
+    console.error('Identity mapping approval failed:', error);
+    return res.status(503).json({ error: 'Identity approval is temporarily unavailable.' });
+  }
+});
 
 app.post('/api/auth/email/register', authRateLimiter, async (req, res) => {
   try {
@@ -1936,7 +2039,30 @@ app.delete('/api/me', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const dbUser = req.dbUser!;
-    const uid = dbUser.uid;
+    const [approvalAudit] = await db
+    .select({ id: identityApprovalAudit.id })
+    .from(identityApprovalAudit)
+    .where(eq(identityApprovalAudit.canonicalUid, dbUser.uid))
+    .limit(1);
+  if (approvalAudit) {
+    return res.status(409).json({
+      error: 'This identity has approval history and requires a separately reviewed retention-safe deletion procedure.',
+    });
+  }
+
+  const identities = await db
+    .select({ firebaseProjectId: googleIdentityLinks.firebaseProjectId, firebaseUid: googleIdentityLinks.firebaseUid })
+    .from(googleIdentityLinks)
+    .where(eq(googleIdentityLinks.canonicalUid, dbUser.uid));
+  const currentProjectId = adminAuth.app.options.projectId;
+  const externalIdentity = identities.find((identity) => identity.firebaseProjectId !== currentProjectId);
+  if (externalIdentity) {
+    return res.status(409).json({
+      error: 'This account has identities in another Firebase project and requires a separately reviewed cross-project deletion procedure.',
+    });
+  }
+
+  const uid = dbUser.uid;
     const userId = dbUser.id;
     const anonymizedUid = `deleted_${crypto
       .createHash('sha256')
@@ -1947,6 +2073,20 @@ app.delete('/api/me', requireAuth, async (req: AuthRequest, res) => {
     let removedDriver = false;
 
     await db.transaction(async (tx) => {
+      const [deletionJob] = await tx.insert(accountDeletionJobs).values({
+        canonicalUid: uid,
+        requestedByUid: uid,
+        status: 'pending',
+      }).returning();
+      for (const identity of identities) {
+        await tx.insert(accountDeletionIdentityOutbox).values({
+          jobId: deletionJob.id,
+          firebaseProjectId: identity.firebaseProjectId,
+          firebaseUidFingerprint: crypto.createHash('sha256').update(identity.firebaseUid).digest('hex'),
+          action: 'delete',
+          status: 'pending',
+        });
+      }
       const ownedDrivers = await tx
         .select({ id: drivers.id })
         .from(drivers)
@@ -2001,13 +2141,29 @@ app.delete('/api/me', requireAuth, async (req: AuthRequest, res) => {
         })
         .where(eq(rides.driverUid, uid));
 
+      await tx.delete(googleIdentityLinks).where(eq(googleIdentityLinks.canonicalUid, uid));
       await tx.delete(userCredentials).where(eq(userCredentials.userUid, uid));
+      await tx
+        .update(users)
+        .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
+        .where(eq(users.uid, uid));
       await tx.delete(users).where(eq(users.uid, uid));
+      await tx
+        .update(accountDeletionJobs)
+        .set({ status: 'completed', completedAt: new Date(), updatedAt: new Date() })
+        .where(eq(accountDeletionJobs.id, deletionJob.id));
+      await tx
+        .update(accountDeletionIdentityOutbox)
+        .set({ status: 'completed', updatedAt: new Date() })
+        .where(eq(accountDeletionIdentityOutbox.jobId, deletionJob.id));
     });
 
     if (req.authMethod === 'google') {
       try {
-        await adminAuth.deleteUser(uid);
+        const firebaseUid = ('uid' in req.user!) ? String(req.user.uid || '') : '';
+        if (!firebaseUid) throw new Error('Missing verified Firebase UID');
+        await adminAuth.revokeRefreshTokens(firebaseUid);
+        await adminAuth.deleteUser(firebaseUid);
       } catch (firebaseErr) {
         console.warn('Firebase Auth deleteUser skipped or already removed:', firebaseErr);
       }
@@ -6442,13 +6598,17 @@ async function startServer() {
       console.error('Failed to expire stale driver availability:', error);
     });
     // Proactively wake Cloud SQL and verify regional configuration on startup
-    void ensureSeeded()
-      .then(() => {
-        console.log('PostgreSQL connected and regional configuration verified.');
-      })
-      .catch((err) => {
-        console.warn('Startup database warm-up deferred:', err instanceof Error ? err.message : err);
-      });
+    if (canRunRehearsalStartup(process.env)) {
+      console.log('Rehearsal isolation active; startup seeding disabled.');
+    } else {
+      void ensureSeeded()
+        .then(() => {
+          console.log('PostgreSQL connected and regional configuration verified.');
+        })
+        .catch((err) => {
+          console.warn('Startup database warm-up deferred:', err instanceof Error ? err.message : err);
+        });
+    }
   });
 }
 

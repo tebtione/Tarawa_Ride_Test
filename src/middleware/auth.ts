@@ -3,8 +3,9 @@ import { NextFunction, Request, Response } from 'express';
 import { DecodedIdToken } from 'firebase-admin/auth';
 import { and, eq } from 'drizzle-orm';
 import { adminAuth } from '../lib/firebase-admin.ts';
+import { verifyTrustedGoogleToken } from '../lib/firebaseTokenVerification.ts';
 import { db, isTransientDbError, withDbRetry } from '../db/index.ts';
-import { googleIdentityLinks, users } from '../db/schema.ts';
+import { authSessionRevocations, googleIdentityLinks, users } from '../db/schema.ts';
 
 export class DbUnavailableError extends Error {
   constructor(message = 'Database is starting up. Please try again in a moment.', cause?: unknown) {
@@ -121,6 +122,8 @@ export interface SessionTokenPayload {
   phone?: string;
   name: string;
   authMethod: 'email' | 'phone';
+  sessionId: string;
+  sessionVersion: number;
   exp: number;
 }
 
@@ -182,6 +185,23 @@ export interface AuthRequest extends Request {
   authMethod?: 'google' | 'email' | 'phone';
 }
 
+export async function revokeCanonicalAccountSessions(canonicalUid: string, revokedByUid: string, reason: string): Promise<void> {
+  await withDbRetry(async () => {
+    await db.transaction(async (tx) => {
+      const [current] = await tx
+        .select({ sessionVersion: users.sessionVersion })
+        .from(users)
+        .where(eq(users.uid, canonicalUid))
+        .limit(1);
+      if (!current) return;
+      await tx
+        .update(users)
+        .set({ sessionVersion: (current.sessionVersion ?? 1) + 1 })
+        .where(eq(users.uid, canonicalUid));
+    });
+  });
+}
+
 export async function getOrCreateUser(
   uid: string,
   projectId: string
@@ -224,12 +244,20 @@ export async function verifyAuthToken(token: string): Promise<{
   // 1. Custom server-signed session tokens (Email or Kiribati Phone sign-in)
   if (clean.startsWith('tr.')) {
     const payload = verifySessionToken(clean);
-    if (!payload) return null;
+    if (!payload || !payload.sessionId || payload.sessionVersion === undefined) return null;
     try {
       const existing = await withDbRetry(() =>
         db.select().from(users).where(eq(users.uid, payload.uid)).limit(1)
       );
       if (!existing[0]) return null;
+      if ((payload.sessionVersion ?? 1) !== (existing[0].sessionVersion ?? 1)) return null;
+      const revoked = await withDbRetry(() =>
+        db.select({ sessionId: authSessionRevocations.sessionId })
+          .from(authSessionRevocations)
+          .where(eq(authSessionRevocations.sessionId, payload.sessionId))
+          .limit(1)
+      );
+      if (revoked[0]) return null;
       return {
         authMethod: payload.authMethod,
         dbUser: existing[0],
@@ -249,25 +277,11 @@ export async function verifyAuthToken(token: string): Promise<{
 
   // 2. Firebase Google ID Token
   if (process.env.FIREBASE_AUTH_EMULATOR_HOST) return null;
-  let decoded: DecodedIdToken;
-  try {
-    decoded = await adminAuth.verifyIdToken(clean);
-  } catch {
-    return null;
-  }
-
-  const emailVerified = decoded.email_verified === true;
   const projectId = adminAuth.app.options.projectId;
-  if (
-    !projectId ||
-    decoded.aud !== projectId ||
-    decoded.iss !== `https://securetoken.google.com/${projectId}` ||
-    decoded.firebase?.sign_in_provider !== 'google.com' ||
-    !emailVerified ||
-    !decoded.email
-  ) {
-    return null;
-  }
+  const decoded = await verifyTrustedGoogleToken(clean, projectId, (value, checkRevoked) =>
+    adminAuth.verifyIdToken(value, checkRevoked)
+  );
+  if (!decoded || !projectId) return null;
 
   const dbUser = await getOrCreateUser(
     decoded.uid,
