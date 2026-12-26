@@ -8,6 +8,8 @@ import {
 } from '../lib/locationSimulation.ts';
 import { CityConfig } from '../types/domain.ts';
 
+const OFFLINE_SYNTHETIC = import.meta.env.VITE_TARAWA_OFFLINE_SYNTHETIC === 'true';
+
 export function DeveloperTestingSettings({
   title = 'Developer Testing Settings',
   available,
@@ -37,14 +39,22 @@ export function DeveloperTestingSettings({
   const [actualLocationMessage, setActualLocationMessage] = useState('');
 
   useEffect(() => {
+    if (OFFLINE_SYNTHETIC) {
+      setActualCoordinates(null);
+      setActualLocationMessage('Synthetic GPS is active. Device location is disabled.');
+      return;
+    }
     if (
       (!available && !utahAreaAvailable) ||
       (!actualGpsRequired && settings.place !== 'actual')
     ) {
       setActualCoordinates(null);
       setActualLocationMessage('');
-      return;
     }
+  }, [available, utahAreaAvailable, actualGpsRequired, settings.place]);
+
+  const requestActualGps = () => {
+    if (OFFLINE_SYNTHETIC) return;
     if (!navigator.geolocation) {
       setActualCoordinates(null);
       setActualLocationMessage('Device GPS is unavailable.');
@@ -65,7 +75,7 @@ export function DeveloperTestingSettings({
       },
       { enableHighAccuracy: false, maximumAge: 15_000, timeout: 8_000 }
     );
-  }, [available, utahAreaAvailable, actualGpsRequired, settings.place]);
+  };
 
   if (!available && !utahAreaAvailable) return null;
 
@@ -99,7 +109,7 @@ export function DeveloperTestingSettings({
                 ? cities.find((city) => city.id === selectedCityId)?.name || 'Utah'
                 : 'Kiribati'}
             </p>
-            <p className="text-xs">Use the device's actual GPS. The server validates current coordinates against this assigned operating area.</p>
+            <p className="text-xs">Use a deliberate GPS check. The server validates current coordinates against this assigned operating area.</p>
             {areaError && <p role="alert" className="text-xs font-semibold text-red-700 dark:text-red-300">{areaError}</p>}
           </div>
         )}
@@ -185,6 +195,15 @@ export function DeveloperTestingSettings({
                 : actualLocationMessage || 'Using the device GPS location.'
               : 'Simulation is disabled; the device GPS location will be used.'}
         </div>
+        {!OFFLINE_SYNTHETIC && (actualGpsRequired || settings.place === 'actual') && (
+          <button
+            type="button"
+            onClick={requestActualGps}
+            className="min-h-10 rounded-lg border border-teal-300 px-3 text-xs font-semibold text-teal-900 hover:bg-teal-50 dark:border-teal-800 dark:text-teal-100 dark:hover:bg-teal-950/40"
+          >
+            Check Device GPS
+          </button>
+        )}
       </div>
     </details>
   );

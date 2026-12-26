@@ -73,6 +73,8 @@ interface DriverViewProps {
   onDriverPresenceChange?: () => void;
 }
 
+const OFFLINE_SYNTHETIC = import.meta.env.VITE_TARAWA_OFFLINE_SYNTHETIC === 'true';
+
 function computeBearingDeg(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const toRad = (d: number) => (d * Math.PI) / 180;
   const toDeg = (r: number) => (r * 180) / Math.PI;
@@ -99,13 +101,17 @@ export function DriverView({
   onDriverPresenceChange,
 }: DriverViewProps) {
   const { firebaseUser, profile, authFetch, signInWithGoogle, refreshProfile } = useAuth();
-  const developmentSimulation =
+  const developmentSimulation = OFFLINE_SYNTHETIC || (
     !actualGpsRequired &&
     locationSimulationEnabled &&
-    isSimulatedLocationSelected(locationSimulationSettings);
-  const simulatedLocation = developmentSimulation
-    ? resolveSimulatedLocation(locationSimulationSettings)
-    : null;
+    isSimulatedLocationSelected(locationSimulationSettings)
+  );
+  const selectedSyntheticCity = cities.find((city) => city.id === selectedCityId);
+  const simulatedLocation = OFFLINE_SYNTHETIC && selectedSyntheticCity
+    ? { lat: selectedSyntheticCity.centerLat + 0.0015, lng: selectedSyntheticCity.centerLng + 0.0015 }
+    : developmentSimulation
+      ? resolveSimulatedLocation(locationSimulationSettings)
+      : null;
 
   const [driver, setDriver] = useState<DriverRecord | null>(null);
   const [driverCompliance, setDriverCompliance] = useState<DriverComplianceStatus | null>(null);
@@ -245,9 +251,17 @@ export function DriverView({
     async (coords?: { lat: number; lng: number }) => {
       if (!firebaseUser) return false;
       try {
-        const qs = coords
-          ? `?lat=${encodeURIComponent(coords.lat)}&lng=${encodeURIComponent(coords.lng)}`
-          : '';
+        const query = new URLSearchParams();
+        if (coords) {
+          query.set('lat', String(coords.lat));
+          query.set('lng', String(coords.lng));
+        }
+        if (OFFLINE_SYNTHETIC) {
+          query.set('countryCode', selectedCountryCode);
+          query.set('cityId', String(selectedCityId));
+        }
+        const queryString = query.toString();
+        const qs = queryString ? `?${queryString}` : '';
         const res = await authFetch(`/api/driver/workspace${qs}`);
         if (res.ok) {
           const data = await res.json();
@@ -316,7 +330,7 @@ export function DriverView({
       }
       return false;
     },
-    [firebaseUser, authFetch]
+    [firebaseUser, authFetch, selectedCountryCode, selectedCityId]
   );
 
   useEffect(() => {
@@ -847,6 +861,7 @@ export function DriverView({
         setDriverLiveCoords(nextCoords);
         driverLiveCoordsRef.current = nextCoords;
         await refreshProfile();
+        if (targetOnline) await loadWorkspace();
         setStatusMsg(
           targetOnline
             ? 'You are now ONLINE and eligible to receive requests from passengers in your operating area.'
@@ -963,6 +978,22 @@ export function DriverView({
     }
   };
 
+  const handleDeclineRide = async (rideId: number) => {
+    try {
+      const res = await authFetch(`/api/driver/rides/${rideId}/decline`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStatusMsg(data.error || 'Could not decline ride.');
+        return;
+      }
+      setOpenRequests((prev) => prev.filter((ride) => ride.id !== rideId));
+      if (data.ride) setMyTrips((prev) => [data.ride, ...prev.filter((ride) => ride.id !== rideId)]);
+      setStatusMsg('Synthetic ride request declined.');
+    } catch {
+      setStatusMsg('Unable to decline the synthetic ride request.');
+    }
+  };
+
   const handleAdvanceStatus = async (
     rideId: number,
     status: 'arriving' | 'in_progress' | 'completed',
@@ -1006,7 +1037,9 @@ export function DriverView({
         setSimulatingDrive(false);
         void loadWorkspace();
         setStatusMsg(
-          data.alreadySettled
+          OFFLINE_SYNTHETIC
+            ? 'Synthetic trip completed. Earnings are recorded for testing only and are not payable.'
+            : data.alreadySettled
             ? 'Trip completed! Fare was already credited instantly to your earnings account.'
             : 'Trip completed! Earnings and commission statement updated immediately.'
         );
@@ -1745,6 +1778,11 @@ export function DriverView({
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-6">
+      {OFFLINE_SYNTHETIC && (
+        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+          Offline synthetic driver mode. GPS and rides are simulated; earnings are not payable.
+        </div>
+      )}
       {statusMsg && (
         <div role="status" aria-live="polite" className="p-3.5 rounded-xl modern-card text-sm text-slate-800 flex items-center justify-between gap-3">
           <span>{statusMsg}</span>
@@ -1889,7 +1927,7 @@ export function DriverView({
             className="h-11 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5"
           >
             <Compass className="w-4 h-4 text-teal-700" />
-            <span>Update GPS</span>
+            <span>{OFFLINE_SYNTHETIC ? 'Set Synthetic GPS' : 'Update GPS'}</span>
           </button>
 
           <div className="w-full sm:w-auto flex flex-col gap-2 sm:items-end">
@@ -2113,7 +2151,7 @@ export function DriverView({
               </div>
 
               {/* Passenger 4-Digit Pickup PIN Verification (required before moving to destination) */}
-              {(activeTrip.status === 'accepted' || activeTrip.status === 'arriving') && (
+              {activeTrip.status === 'arriving' && (
                 <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-200 space-y-2.5">
                   <div className="flex items-start gap-2">
                     <KeyRound className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
@@ -2358,7 +2396,7 @@ export function DriverView({
                         )}
                         <button
                           type="button"
-                          onClick={() => setOpenRequests((prev) => prev.filter((x) => x.id !== req.id))}
+                          onClick={() => void handleDeclineRide(req.id)}
                           className="min-h-[40px] px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 cursor-pointer"
                         >
                           Decline
@@ -2829,7 +2867,7 @@ export function DriverView({
           <DriverWeeklyEarningsChart completedTrips={completedTrips} country={driverCountry} />
 
           {/* Payout Request & Statements */}
-          {driver && (
+          {driver && !OFFLINE_SYNTHETIC && (
             <div className="p-5 modern-card rounded-2xl space-y-4">
               <h3 className="text-sm font-bold text-slate-950">Request Payout & Commission Statements</h3>
               <form onSubmit={handlePayoutRequest} className="flex flex-wrap gap-2.5">
@@ -2874,6 +2912,11 @@ export function DriverView({
                 </div>
               )}
             </div>
+          )}
+          {driver && OFFLINE_SYNTHETIC && (
+            <p className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs font-semibold text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+              Synthetic earnings are visible in trip summaries for testing only. Withdrawals and real payouts are disabled.
+            </p>
           )}
 
           {/* Safety Rules for Crime Prevention, Legal Compliance & Business Protection */}

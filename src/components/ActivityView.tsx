@@ -190,6 +190,7 @@ export function ActivityView({
               key={key}
               type="button"
               role="tab"
+              aria-label={label}
               aria-selected={activeTab === key}
               onClick={() => onChangeTab(key)}
               className={`min-h-[42px] px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -199,7 +200,8 @@ export function ActivityView({
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />
-              <span>{label}</span>
+              <span className="hidden sm:inline">{label}</span>
+              <span className="sm:hidden">{key === 'trips' ? 'Trips' : 'Rewards'}</span>
             </button>
           ))}
         </div>
@@ -351,6 +353,11 @@ export function ActivityView({
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="capitalize">{r.status.replace('_', ' ')}</span>
+                        {r.paymentStatus === 'simulated' && (
+                          <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+                            SIMULATED · NOT PAID
+                          </span>
+                        )}
                         <span aria-hidden="true">·</span>
                         <span>
                           {new Date(r.createdAt).toLocaleDateString(undefined, {

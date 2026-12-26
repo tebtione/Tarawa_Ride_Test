@@ -128,3 +128,25 @@ Cold launch:
 - isolated backend testing: **GO only after separate backend approval**
 - Google Play internal testing: **CONDITIONAL NO-GO** until auth, signing and release process are completed
 - production release: **NO-GO**
+
+## Offline Synthetic APK Retest
+
+This retest used the separate `com.tarawaride.app.offline` package. The original `com.tarawaride.app` package remained installed and was not replaced or cleared.
+
+- Build: `android-offline/app/build/outputs/apk/debug/app-debug.apk`
+- App label: `Tarawa Ride Offline Test`
+- APK size: `18,052,567` bytes
+- APK SHA-256: `B3A0B30E47741D45AD99E785638D5F37BB419410693BC9D013B48FF21ECF9F27`
+- Installed APK hash: matched the local build
+- Signature: Android Debug, APK Signature Scheme v2
+- Cold launch: PASS; resolved activity `com.tarawaride.app.offline/com.tarawaride.app.MainActivity`; process PID `16874`
+- Startup catalog: PASS after seeding a local synthetic Kiribati/Tarawa catalog; the former `Unexpected token '<'` JSON parse error no longer occurs
+- Home: PASS; South Tarawa selected, offline vector map selected, zero online drivers
+- Activity and Account navigation: PASS; Activity showed zero trips and Account showed the synthetic test traveler
+- Runtime logs: no catalog parse error, fatal exception, or startup crash observed
+- Location permission: Android displayed a runtime prompt on Home entry and again after returning to Home; permission was denied. No real location was granted.
+- Visual issue: the development-test banner, status indicators, and app header overlap at the top of the screen
+- Screenshot evidence: [tarawa-offline-final-launch.png](tarawa-offline-final-launch.png) (SHA-256 `C3BF9E5196BE8C77DFC06BB090251DC9549AEAD50A2372A85A98DD8D42410EDC`)
+- Cleanup: synthetic process force-stopped; package remains installed; airplane mode `1`, Wi-Fi `0`, mobile data `0`, active default network `none`, and no ADB reverse/forward bridges
+
+This validates standalone offline startup and basic passenger navigation only. It does not validate ride booking, live backend behavior, authentication, payment, or location services.

@@ -35,6 +35,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { OFFLINE_GAZETTEER } from '../data/offlineGazetteer.ts';
+import { OFFLINE_SYNTHETIC_PLACES } from '../data/offlineSyntheticCatalog.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useGlobalPlaceSearch } from '../hooks/useAutocompleteSuggestions.ts';
 import { t } from '../i18n/translations.ts';
@@ -101,6 +102,8 @@ interface PassengerViewProps {
   onNavigateToActivity?: (tab?: 'trips' | 'rewards' | 'driver') => void;
 }
 
+const OFFLINE_SYNTHETIC = import.meta.env.VITE_TARAWA_OFFLINE_SYNTHETIC === 'true';
+
 export function PassengerView({
   countries,
   cities,
@@ -127,13 +130,16 @@ export function PassengerView({
   onNavigateToActivity,
 }: PassengerViewProps) {
   const { firebaseUser, profile, authFetch, signInWithGoogle } = useAuth();
-  const developmentSimulation =
+  const developmentSimulation = OFFLINE_SYNTHETIC || (
     selectedCountry.code !== 'US' &&
     locationSimulationEnabled &&
-    isSimulatedLocationSelected(locationSimulationSettings);
-  const simulatedLocation = developmentSimulation
-    ? resolveSimulatedLocation(locationSimulationSettings)
-    : null;
+    isSimulatedLocationSelected(locationSimulationSettings)
+  );
+  const simulatedLocation = OFFLINE_SYNTHETIC
+    ? { lat: selectedCity.centerLat, lng: selectedCity.centerLng }
+    : developmentSimulation
+      ? resolveSimulatedLocation(locationSimulationSettings)
+      : null;
 
   const [panelTab, setPanelTab] = useState<'book' | 'trips' | 'rewards' | 'support'>('book');
   const [serviceType, setServiceType] = useState<'ride' | 'scheduled' | 'corporate' | 'delivery'>('ride');
@@ -259,7 +265,9 @@ export function PassengerView({
   );
 
   useEffect(() => {
-    if (profile?.phone && !passengerPhone) {
+    if (OFFLINE_SYNTHETIC && profile?.phone) {
+      setPassengerPhone(formatPhoneForCountry(profile.phone, selectedCountry.code));
+    } else if (profile?.phone && !passengerPhone) {
       setPassengerPhone(formatPhoneForCountry(profile.phone, selectedCountry.code));
     }
   }, [profile?.phone, selectedCountry.code, passengerPhone]);
@@ -303,7 +311,9 @@ export function PassengerView({
         return;
       }
       const { lat, lng } = simulatedLocation;
-      const addr = `Simulated Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+      const addr = OFFLINE_SYNTHETIC
+        ? `${selectedCity.name} Synthetic GPS`
+        : `Simulated Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
       manualPickupSetRef.current = true;
       setUserLocation({ lat, lng });
       setGpsStatus('active');
@@ -315,26 +325,8 @@ export function PassengerView({
       wasSimulationActiveRef.current = false;
       manualPickupSetRef.current = false;
     }
-    if (!navigator.geolocation) return;
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        const lat = Math.round(pos.coords.latitude * 100000) / 100000;
-        const lng = Math.round(pos.coords.longitude * 100000) / 100000;
-        setUserLocation({ lat, lng });
-        setGpsStatus('active');
-        if (!manualPickupSetRef.current) {
-          manualPickupSetRef.current = true;
-          const addr = `My Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
-          setPickup({ address: addr, lat, lng });
-          setPickupQuery(addr);
-        }
-      },
-      () => {
-        setGpsStatus('denied');
-      },
-      { enableHighAccuracy: true, maximumAge: 15000, timeout: 8000 }
-    );
-    return () => navigator.geolocation.clearWatch(watchId);
+    setGpsStatus('idle');
+    setUserLocation(null);
   }, [
     developmentSimulation,
     simulatedLocation?.lat,
@@ -572,7 +564,9 @@ export function PassengerView({
         return;
       }
       const { lat, lng } = simulatedLocation;
-      const addr = `Simulated Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+      const addr = OFFLINE_SYNTHETIC
+        ? `${selectedCity.name} Synthetic GPS`
+        : `Simulated Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
       manualPickupSetRef.current = true;
       setUserLocation({ lat, lng });
       setGpsStatus('active');
@@ -606,6 +600,11 @@ export function PassengerView({
   };
 
   const refreshSettingsLocation = () => {
+    if (OFFLINE_SYNTHETIC) {
+      setUserLocation({ lat: selectedCity.centerLat, lng: selectedCity.centerLng });
+      setGpsStatus('active');
+      return;
+    }
     if (!navigator.geolocation) {
       setGpsStatus('denied');
       return;
@@ -651,7 +650,8 @@ export function PassengerView({
 
   const getLocalNearbySpots = useCallback(
     (lat: number, lng: number): MapNearbySpot[] =>
-      OFFLINE_GAZETTEER.filter((place) => place.countryCode === selectedCountry.code).map((place) => ({
+      (OFFLINE_SYNTHETIC ? [...OFFLINE_GAZETTEER, ...OFFLINE_SYNTHETIC_PLACES] : OFFLINE_GAZETTEER)
+        .filter((place) => place.countryCode === selectedCountry.code).map((place) => ({
         id: place.id,
         name: place.name,
         address: `${place.name}, ${place.city}`,
@@ -975,7 +975,7 @@ export function PassengerView({
       return;
     }
     setMinorPolicyError(null);
-    if (!navigator.onLine) {
+    if (!navigator.onLine && !OFFLINE_SYNTHETIC) {
       setOfflineWarning(true);
       setFeedbackMsg(
         'You appear to be offline. Reconnect to mobile data or Wi-Fi and tap Request Ride again to dispatch a live driver.'
@@ -991,6 +991,7 @@ export function PassengerView({
         Boolean(firebaseUser),
         developmentPaymentAvailable
       );
+      const useSyntheticPayment = OFFLINE_SYNTHETIC;
       const useCashPayment = selectedPaymentMode === 'cash' && selectedCountry.cashAllowed;
       const useDevelopmentTestPayment =
         selectedPaymentMode === 'development_test_ledger' && developmentOptionVisible;
@@ -1001,7 +1002,7 @@ export function PassengerView({
           savedPaymentMethods[0] ||
           null;
 
-      if (!useCashPayment && !useDevelopmentTestPayment && !selectedSavedCard) {
+      if (!useSyntheticPayment && !useCashPayment && !useDevelopmentTestPayment && !selectedSavedCard) {
         setFeedbackMsg(
           getPaymentMethodRequiredMessage(
             selectedCountry.currencyCode,
@@ -1015,7 +1016,9 @@ export function PassengerView({
         return;
       }
 
-      const effectivePaymentMethod = useCashPayment
+      const effectivePaymentMethod = useSyntheticPayment
+        ? 'Synthetic Test Payment'
+        : useCashPayment
         ? `Cash (${selectedCountry.currencyCode})`
         : useDevelopmentTestPayment
           ? 'Development Test Payment'
@@ -1037,7 +1040,9 @@ export function PassengerView({
           dropoffLng: dropoff.lng,
           distanceKm: effectiveDistanceKm,
           durationMin: effectiveDurationMin,
-          paymentMethod: useDevelopmentTestPayment
+          paymentMethod: useSyntheticPayment
+            ? 'Synthetic Test Payment'
+            : useDevelopmentTestPayment
             ? 'development_test_ledger'
             : useCashPayment
               ? 'Cash'
@@ -1072,7 +1077,9 @@ export function PassengerView({
         setAdultAccompaniedConfirmed(false);
         setMinorPolicyError(null);
         setFeedbackMsg(
-          useDevelopmentTestPayment
+          useSyntheticPayment
+            ? 'Synthetic ride requested. No real payment was made; any displayed earnings are not payable.'
+            : useDevelopmentTestPayment
             ? 'Development Test Payment — No Real Money. Payment and driver earnings are simulated; no money moves and no driver wallet credit is created.'
             : useCashPayment
               ? `Ride booked with Cash (${selectedCountry.currencyCode}). Pay your driver directly upon arrival — platform commission settles automatically.`
@@ -1453,16 +1460,22 @@ export function PassengerView({
 
               <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-700">
                 <div className="flex items-center justify-between gap-3">
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Device location</h3>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    {OFFLINE_SYNTHETIC ? 'Synthetic location' : 'Device location'}
+                  </h3>
                   <button type="button" onClick={refreshSettingsLocation} className="min-h-9 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
-                    Check GPS
+                    {OFFLINE_SYNTHETIC ? 'Use Synthetic GPS' : 'Check GPS'}
                   </button>
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300">
-                  Permission: <span className="font-semibold">{gpsStatus === 'active' ? 'Granted' : gpsStatus === 'denied' ? 'Denied or unavailable' : 'Not checked'}</span>
+                  Permission: <span className="font-semibold">
+                    {OFFLINE_SYNTHETIC
+                      ? 'Device permission not requested; synthetic GPS only'
+                      : gpsStatus === 'active' ? 'Granted' : gpsStatus === 'denied' ? 'Denied or unavailable' : 'Not checked'}
+                  </span>
                 </p>
                 <p className="font-mono text-xs text-slate-600 dark:text-slate-300">
-                  Current location: {userLocation ? `${userLocation.lat.toFixed(5)}, ${userLocation.lng.toFixed(5)}` : 'No location fix'}
+                  {OFFLINE_SYNTHETIC ? 'Synthetic position' : 'Current location'}: {userLocation ? `${userLocation.lat.toFixed(5)}, ${userLocation.lng.toFixed(5)}` : 'No location fix'}
                 </p>
               </section>
 
@@ -1923,10 +1936,11 @@ export function PassengerView({
                     <button
                       type="button"
                       onClick={handleUseGps}
-                      className="h-11 px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                      aria-label="Use Synthetic GPS"
+                      className="h-11 px-2 sm:px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 whitespace-nowrap shrink-0"
                     >
                       <Compass className="w-4 h-4 text-teal-700" />
-                      <span>{t(language, 'useGps')}</span>
+                      <span>{OFFLINE_SYNTHETIC ? 'Use Synthetic GPS' : t(language, 'useGps')}</span>
                     </button>
                   </div>
 
@@ -2085,9 +2099,11 @@ export function PassengerView({
                         const est = estimateForCategory(matchedCat);
                         const isSelected = selectedDriverVehicleId === vehicle.driverId;
                         const driverSharePct = Math.round(100 - est.commissionPct);
-                        const docSourceLabel = vehicle.hasVehicleDocument
-                          ? vehicle.documentTitle || 'Vehicle Document Provided'
-                          : 'Driver Submitted Vehicle';
+                        const docSourceLabel = OFFLINE_SYNTHETIC
+                          ? 'Synthetic test vehicle'
+                          : vehicle.hasVehicleDocument
+                            ? vehicle.documentTitle || 'Vehicle Document Provided'
+                            : 'Driver Submitted Vehicle';
 
                         return (
                           <button
@@ -2119,10 +2135,10 @@ export function PassengerView({
                             )}
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center justify-between gap-2">
-                                <p className="text-sm font-semibold text-slate-900 truncate">
+                                <p className="min-w-0 flex-1 text-sm font-semibold leading-snug text-slate-900 whitespace-normal break-words">
                                   {vehicle.vehicleYear} {vehicle.vehicleMake} {vehicle.vehicleModel}
                                 </p>
-                                <p className="text-sm font-bold font-mono tabular-nums text-slate-900 shrink-0">
+                                <p className="max-w-[38%] text-right text-sm font-bold font-mono tabular-nums text-slate-900 shrink-0 break-words">
                                   {formatMoney(
                                     est.grossFareUsd,
                                     selectedCountry.currencyCode,
@@ -2131,11 +2147,11 @@ export function PassengerView({
                                   )}
                                 </p>
                               </div>
-                              <p className="text-xs text-slate-600 truncate">
+                              <p className="text-xs text-slate-600 whitespace-normal break-words leading-snug">
                                 {vehicle.capacity} seats · {vehicle.plateNumber} · {vehicle.driverName}{' '}
                                 ({vehicle.driverRating.toFixed(1)}★)
                               </p>
-                              <p className="text-[11px] text-emerald-700 font-medium truncate mt-0.5">
+                              <p className="text-[11px] text-emerald-700 font-medium whitespace-normal break-words leading-snug mt-0.5">
                                 Fair fare · Driver gets{' '}
                                 {formatMoney(
                                   est.driverEarningsUsd,
@@ -2155,6 +2171,12 @@ export function PassengerView({
 
                 {/* Payment checkout follows the selected operating area's supported methods. */}
                 <div className="space-y-3 pt-1">
+                  {OFFLINE_SYNTHETIC ? (
+                    <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+                      <p className="font-bold">Synthetic Test Payment · No Real Money</p>
+                      <p className="mt-1">Ride fares and driver earnings are estimates only. No payment, cash collection, or payout will occur.</p>
+                    </div>
+                  ) : (
                   <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
@@ -2288,6 +2310,7 @@ export function PassengerView({
                       </span>
                     </p>
                   </div>
+                  )}
 
                   {/* Optional Driver Tip Before Booking */}
                   <div className="p-3 rounded-xl border border-slate-200 bg-white space-y-2">
@@ -2630,12 +2653,14 @@ export function PassengerView({
                   {!firebaseUser ? (
                     'Sign in to Book Ride'
                   ) : bookingBusy ? (
-                    selectedPaymentMode === 'cash' && selectedCountry.cashAllowed
+                    OFFLINE_SYNTHETIC
+                      ? 'Creating Synthetic Ride...'
+                      : selectedPaymentMode === 'cash' && selectedCountry.cashAllowed
                       ? 'Booking Ride (Cash)...'
                       : 'Processing Payment & Dispatching...'
                   ) : selectedEstimate ? (
                     <>
-                      {selectedPaymentMode === 'cash' && selectedCountry.cashAllowed ? (
+                      {!OFFLINE_SYNTHETIC && selectedPaymentMode === 'cash' && selectedCountry.cashAllowed ? (
                         <Banknote className="w-4 h-4" />
                       ) : (
                         <Zap className="w-4 h-4" />
@@ -2643,7 +2668,9 @@ export function PassengerView({
                       <span>
                         {serviceType === 'scheduled'
                           ? t(language, 'scheduleRide')
-                          : selectedPaymentMode === 'cash' && selectedCountry.cashAllowed
+                          : OFFLINE_SYNTHETIC
+                            ? 'Request Synthetic Ride'
+                            : selectedPaymentMode === 'cash' && selectedCountry.cashAllowed
                             ? `Book Ride (Cash ${selectedCountry.currencyCode})`
                             : 'Pay & Book Ride'}{' '}
                         ·{' '}
@@ -3262,12 +3289,12 @@ export function PassengerView({
           {(mapDropoff || activeRide) && routeMetrics && (
             <div className="modern-card rounded-2xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
                   <div className="w-7 h-7 rounded-lg bg-teal-50 border border-teal-200 flex items-center justify-center text-teal-700">
                     <Route className="w-4 h-4" />
                   </div>
-                  <div>
-                    <h3 className="text-xs font-bold text-slate-900">
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-xs font-bold text-slate-900 break-words">
                       Directional Lane &amp; Turn-by-Turn Route (A → B)
                     </h3>
                     <p className="text-[11px] text-slate-500 truncate max-w-md">

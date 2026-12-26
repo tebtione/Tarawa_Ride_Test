@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMapsLibrary } from '@vis.gl/react-google-maps';
 import { GazetteerPlace, OFFLINE_GAZETTEER } from '../data/offlineGazetteer.ts';
+import { OFFLINE_SYNTHETIC_PLACES } from '../data/offlineSyntheticCatalog.ts';
+
+const OFFLINE_SYNTHETIC = import.meta.env.VITE_TARAWA_OFFLINE_SYNTHETIC === 'true';
 
 export interface SearchSuggestion {
   id: string;
@@ -30,7 +33,10 @@ export function useGlobalPlaceSearch(
 
     // Always compute instant local/offline matches for the selected country first.
     const qLower = query.toLowerCase();
-    const localMatches: SearchSuggestion[] = OFFLINE_GAZETTEER.filter(
+    const gazetteer = OFFLINE_SYNTHETIC
+      ? [...OFFLINE_GAZETTEER, ...OFFLINE_SYNTHETIC_PLACES]
+      : OFFLINE_GAZETTEER;
+    const localMatches: SearchSuggestion[] = gazetteer.filter(
       (p) =>
         p.countryCode === countryCode &&
         (p.name.toLowerCase().includes(qLower) ||

@@ -8,6 +8,10 @@
 }
 
 @layer base {
+  :root {
+    --android-status-inset-top: 0px;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #f8fafc;
@@ -40,6 +44,14 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+.safe-area-top {
+  padding-top: max(env(safe-area-inset-top, 0px), var(--android-status-inset-top, 0px));
+}
+
+.safe-area-sticky {
+  top: max(env(safe-area-inset-top, 0px), var(--android-status-inset-top, 0px));
 }
 
 .modern-card {

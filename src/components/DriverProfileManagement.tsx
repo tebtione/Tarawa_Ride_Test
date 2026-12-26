@@ -203,6 +203,12 @@ export function DriverProfileManagement({
   };
 
   const refreshGps = async () => {
+    if (import.meta.env.VITE_TARAWA_OFFLINE_SYNTHETIC === 'true') {
+      const coords = { lat: initialDriver.currentLat, lng: initialDriver.currentLng };
+      setGpsCoordinates(coords);
+      await loadProfile(coords);
+      return;
+    }
     if (!navigator.geolocation) {
       setGpsError('This browser does not provide device GPS access.');
       return;
@@ -409,7 +415,9 @@ export function DriverProfileManagement({
       </form>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 space-y-3">
-        <h2 className="font-bold text-slate-900">Operating area and actual GPS</h2>
+            <h2 className="font-bold text-slate-900">
+              Operating area and {import.meta.env.VITE_TARAWA_OFFLINE_SYNTHETIC === 'true' ? 'synthetic GPS' : 'actual GPS'}
+            </h2>
         <div className="grid gap-3 sm:grid-cols-2 text-sm">
           <p><span className="text-slate-500">Assigned country:</span> {profile.country?.name || profile.driver.countryCode}</p>
           <p><span className="text-slate-500">Assigned city:</span> {profile.city?.name || 'Not assigned'}</p>
@@ -426,7 +434,7 @@ export function DriverProfileManagement({
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" onClick={() => void refreshGps()} disabled={gpsBusy} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-semibold disabled:opacity-60">
             {gpsBusy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <MapPin className="h-4 w-4" />}
-            Check actual device GPS
+            {import.meta.env.VITE_TARAWA_OFFLINE_SYNTHETIC === 'true' ? 'Use synthetic test GPS' : 'Check actual device GPS'}
           </button>
           {gpsError && <p role="alert" className="text-xs text-red-700">{gpsError}</p>}
         </div>

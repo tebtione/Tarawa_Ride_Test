@@ -7,6 +7,7 @@ import {
   signOut as firebaseSignOut,
 } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
+import { createOfflineSyntheticApi } from '../lib/offlineSyntheticApi.ts';
 import { DriverRecord, UserProfile } from '../types/domain.ts';
 
 function isIOSBrowser(): boolean {
@@ -83,65 +84,32 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 const OFFLINE_SYNTHETIC = import.meta.env.VITE_TARAWA_OFFLINE_SYNTHETIC === 'true';
-const SYNTHETIC_USER: AuthSessionUser = {
-  uid: 'synthetic-offline-user',
-  email: 'synthetic@example.test',
-  displayName: 'Synthetic Test Traveler',
-  photoURL: null,
-  phoneNumber: '+68670000000',
-  authProvider: 'email',
-};
-const SYNTHETIC_PROFILE: UserProfile = {
-  id: 900001,
-  uid: SYNTHETIC_USER.uid,
-  email: SYNTHETIC_USER.email || 'synthetic@example.test',
-  fullName: SYNTHETIC_USER.displayName || 'Synthetic Test Traveler',
-  phone: '+68670000000',
-  role: 'passenger',
-  countryCode: 'KI',
-  preferredCityId: 1,
-  preferredLanguage: 'en',
-  preferredCurrency: 'AUD',
-  referralCode: 'TR-SYNTHETIC',
-  rating: 5,
-  rewardPoints: 0,
-  avatarUrl: '',
-};
-const SYNTHETIC_DRIVER: DriverRecord = {
-  id: 900002,
-  uid: SYNTHETIC_USER.uid,
-  fullName: SYNTHETIC_USER.displayName || 'Synthetic Test Driver',
-  email: SYNTHETIC_USER.email || 'synthetic@example.test',
-  phone: '+68670000001',
-  countryCode: 'KI',
-  cityId: 1,
-  vehicleCategorySlug: 'economy',
-  vehicleMake: 'Synthetic',
-  vehicleModel: 'Test Vehicle',
-  vehicleYear: 2026,
-  vehicleColor: 'Blue',
-  passengerCapacity: 4,
-  plateNumber: 'SYNTH-001',
-  verificationStatus: 'approved',
-  backgroundCheckStatus: 'passed',
-  isOnline: false,
-  currentLat: 1.3291,
-  currentLng: 172.979,
-  heading: 0,
-  lastLocationAt: null,
-  lastAvailabilityAt: null,
-  rating: 5,
-  totalTrips: 0,
-  availableBalanceUsd: 0,
-  avatarUrl: '',
-  safetyRulesAcceptedAt: new Date().toISOString(),
-  safetyChecklistDone: true,
-};
+let offlineSyntheticApi: ReturnType<typeof createOfflineSyntheticApi> | null = null;
+
+function getOfflineSyntheticApi() {
+  if (!offlineSyntheticApi) offlineSyntheticApi = createOfflineSyntheticApi();
+  return offlineSyntheticApi;
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [firebaseUser, setFirebaseUser] = useState<AuthSessionUser | null>(OFFLINE_SYNTHETIC ? SYNTHETIC_USER : null);
-  const [profile, setProfile] = useState<UserProfile | null>(OFFLINE_SYNTHETIC ? SYNTHETIC_PROFILE : null);
-  const [driverProfile, setDriverProfile] = useState<DriverRecord | null>(OFFLINE_SYNTHETIC ? SYNTHETIC_DRIVER : null);
+  const [firebaseUser, setFirebaseUser] = useState<AuthSessionUser | null>(() => {
+    if (!OFFLINE_SYNTHETIC) return null;
+    const passenger = getOfflineSyntheticApi().getState().passenger;
+    return {
+      uid: passenger.uid,
+      email: passenger.email,
+      displayName: passenger.fullName,
+      photoURL: passenger.avatarUrl || null,
+      phoneNumber: passenger.phone || null,
+      authProvider: 'email',
+    };
+  });
+  const [profile, setProfile] = useState<UserProfile | null>(() =>
+    OFFLINE_SYNTHETIC ? getOfflineSyntheticApi().getState().passenger : null
+  );
+  const [driverProfile, setDriverProfile] = useState<DriverRecord | null>(() =>
+    OFFLINE_SYNTHETIC ? getOfflineSyntheticApi().getState().driver : null
+  );
   const [isOwner, setIsOwner] = useState(false);
   const [loading, setLoading] = useState(OFFLINE_SYNTHETIC ? false : true);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -168,11 +136,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const authFetch = useCallback(
     async (input: RequestInfo | URL, init: RequestInit = {}) => {
       if (OFFLINE_SYNTHETIC) {
-        return new Response(JSON.stringify({
-          ok: false,
-          syntheticOnly: true,
-          error: 'Offline synthetic build: live backend unavailable.',
-        }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+        return getOfflineSyntheticApi().handle(input, init);
       }
       const token = (await getFreshToken()) || tokenRef.current;
       const headers = new Headers(init.headers);
@@ -251,9 +215,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (OFFLINE_SYNTHETIC) {
-      setFirebaseUser(SYNTHETIC_USER);
-      setProfile(SYNTHETIC_PROFILE);
-      setDriverProfile(SYNTHETIC_DRIVER);
+      const syntheticState = getOfflineSyntheticApi().getState();
+      const passenger = syntheticState.passenger;
+      setFirebaseUser({
+        uid: passenger.uid,
+        email: passenger.email,
+        displayName: passenger.fullName,
+        photoURL: passenger.avatarUrl || null,
+        phoneNumber: passenger.phone || null,
+        authProvider: 'email',
+      });
+      setProfile(passenger);
+      setDriverProfile(syntheticState.driver);
       setIsOwner(false);
       setLoading(false);
       return;
@@ -554,9 +527,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = useCallback(async () => {
     if (OFFLINE_SYNTHETIC) {
-      setFirebaseUser(SYNTHETIC_USER);
-      setProfile(SYNTHETIC_PROFILE);
-      setDriverProfile(SYNTHETIC_DRIVER);
+      const syntheticState = getOfflineSyntheticApi().getState();
+      const passenger = syntheticState.passenger;
+      setFirebaseUser({
+        uid: passenger.uid,
+        email: passenger.email,
+        displayName: passenger.fullName,
+        photoURL: passenger.avatarUrl || null,
+        phoneNumber: passenger.phone || null,
+        authProvider: 'email',
+      });
+      setProfile(passenger);
+      setDriverProfile(syntheticState.driver);
       setIsOwner(false);
       setAuthError(null);
       return;
