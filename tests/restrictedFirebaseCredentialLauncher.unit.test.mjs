@@ -60,17 +60,26 @@ test('synthetic pipe delivers to the same-identity Node verifier', { skip: !supp
   assert.match(output, /PASS: Synthetic owner-to-restricted verification/);
 });
 
-test('live flow targets the dedicated identity and project with mocked network calls', { skip: !supported }, () => {
-  const output = runTransport('Live');
-  assert.match(output, /lookup=SUCCEEDED exit_code=0 completed_utc=\S+ app_cleanup=SUCCEEDED/);
-  assert.match(output, /PASS: Live restricted Node verification/);
-  assert.match(output, /PASS: Live owner-to-restricted verification/);
+test('live flow remains fail-closed before transport', { skip: !supported }, () => {
+  const name = 'tarawa-firebase-' + '0123456789abcdef0123456789abcdef';
+  assert.throws(() => execFileSync(pwsh, [
+    '-NoProfile', '-NonInteractive', '-File', '.\\MANUAL_TRREHEARSAL_PIPE_CHECK.ps1',
+    '-Role', 'Sender', '-Mode', 'Live', '-PipeName', name,
+  ], { encoding: 'utf8', timeout: 20_000 }), (error) => {
+    assert.match(error.stderr, /Live Firebase execution is disabled/);
+    assert.doesNotMatch(error.stdout || '', /pipe ready|PASS|synthetic-only-test/);
+    return true;
+  });
 });
 
-test('lookup failure reports a nonzero exit and runs app cleanup', { skip: !supported }, () => {
-  assert.throws(() => runTransport('Live', true), (error) => {
-    assert.match(error.stdout, /lookup=FAILED exit_code=1 completed_utc=\S+ app_cleanup=SUCCEEDED/);
-    assert.doesNotMatch(error.stdout, /synthetic-only-test/);
+test('live lookup failure cannot start a mocked Firebase operation', { skip: !supported }, () => {
+  assert.throws(() => execFileSync(pwsh, [
+    '-NoProfile', '-NonInteractive', '-File', '.\\MANUAL_TRREHEARSAL_PIPE_CHECK.ps1',
+    '-Role', 'Receiver', '-Mode', 'Live',
+    '-PipeName', 'tarawa-firebase-0123456789abcdef0123456789abcdef',
+  ], { encoding: 'utf8', timeout: 20_000 }), (error) => {
+    assert.match(error.stderr, /Live Firebase execution is disabled/);
+    assert.doesNotMatch(error.stdout || '', /lookup=|synthetic-only-test/);
     return true;
   });
 });

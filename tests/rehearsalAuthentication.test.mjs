@@ -1,22 +1,37 @@
 import 'dotenv/config';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
 
-const operatorPassword = readFileSync('C:\\TarawaRehearsal\\work\\rehearsal_operator.pw', 'utf8').trim();
-process.env.DATABASE_URL = `postgresql://rehearsal_operator:${encodeURIComponent(operatorPassword)}@127.0.0.1:5433/tarawa_ride_rehearsal_test`;
-process.env.NODE_ENV = 'production';
-process.env.ENABLE_UTAH_TEST_AREA = 'false';
-delete process.env.SQL_HOST;
-delete process.env.SQL_DB_NAME;
-delete process.env.SQL_USER;
-delete process.env.SQL_PASSWORD;
-delete process.env.SQL_PORT;
+const rehearsalEnabled = process.env.RUN_REHEARSAL_AUTH_TESTS === '1';
+const credentialPath = 'C:\\TarawaRehearsal\\work\\rehearsal_operator.pw';
+let operatorPassword;
+let db;
+let provisionGooglePassenger;
+let requestIdentityMapping;
+let approveIdentityMapping;
 
-const { db } = await import('../src/db/index.ts');
-const { provisionGooglePassenger } = await import('../src/lib/accountRegistration.ts');
-const { requestIdentityMapping, approveIdentityMapping } = await import('../src/lib/identityMappingTransactions.ts');
+async function initializeRehearsal() {
+  if (!rehearsalEnabled) return;
+  try {
+    operatorPassword = (await readFile(credentialPath, 'utf8')).trim();
+  } catch (error) {
+    throw new Error(`Rehearsal credential unavailable in this execution context: ${error.code || 'UNKNOWN'}`);
+  }
+  if (!operatorPassword) throw new Error('Rehearsal credential is empty');
+  process.env.DATABASE_URL = `postgresql://rehearsal_operator:${encodeURIComponent(operatorPassword)}@127.0.0.1:5433/tarawa_ride_rehearsal_test`;
+  process.env.NODE_ENV = 'production';
+  process.env.ENABLE_UTAH_TEST_AREA = 'false';
+  delete process.env.SQL_HOST;
+  delete process.env.SQL_DB_NAME;
+  delete process.env.SQL_USER;
+  delete process.env.SQL_PASSWORD;
+  delete process.env.SQL_PORT;
+  ({ db } = await import('../src/db/index.ts'));
+  ({ provisionGooglePassenger } = await import('../src/lib/accountRegistration.ts'));
+  ({ requestIdentityMapping, approveIdentityMapping } = await import('../src/lib/identityMappingTransactions.ts'));
+}
 
 async function queryRehearsal(sql, args = []) {
   const client = new pg.Client({
@@ -41,13 +56,15 @@ async function cleanupSynthetic(databasePrefix) {
   await db.execute(`delete from users where left(uid,3)='gg_' or uid like 'sh_synthetic_%'`);
 }
 
-test('rehearsal database is locked to port 5433', async () => {
+test('rehearsal database is locked to port 5433', { skip: !rehearsalEnabled }, async () => {
+  await initializeRehearsal();
   const result = await db.execute("select inet_server_port()::text as port, current_database() as database");
   assert.equal(result.rows[0].port, '5433');
   assert.equal(result.rows[0].database, 'tarawa_ride_rehearsal_test');
 });
 
-test('new passenger provisioning creates only passenger, link and audit in rehearsal', async () => {
+test('new passenger provisioning creates only passenger, link and audit in rehearsal', { skip: !rehearsalEnabled }, async () => {
+  await initializeRehearsal();
   const prefix = 'synthetic-rehearsal-new-passenger';
   await cleanupSynthetic(prefix);
   const uid = `sh_synthetic_${Date.now()}`;
@@ -75,7 +92,8 @@ test('new passenger provisioning creates only passenger, link and audit in rehea
   await cleanupSynthetic(prefix);
 });
 
-test('existing email provisioning returns no account and creates no mapping', async () => {
+test('existing email provisioning returns no account and creates no mapping', { skip: !rehearsalEnabled }, async () => {
+  await initializeRehearsal();
   const prefix = 'synthetic-rehearsal-existing-email';
   await cleanupSynthetic(prefix);
   const existingResult = await queryRehearsal('select uid,email,role from users order by uid limit 1');
@@ -94,7 +112,8 @@ test('existing email provisioning returns no account and creates no mapping', as
   await cleanupSynthetic(prefix);
 });
 
-test('identity approval is transactional and denies unauthorized passenger reviewers', async () => {
+test('identity approval is transactional and denies unauthorized passenger reviewers', { skip: !rehearsalEnabled }, async () => {
+  await initializeRehearsal();
   const prefix = 'synthetic-rehearsal-approval';
   await cleanupSynthetic(prefix);
   const targetResult = await queryRehearsal('select uid,role from users where role=$1 order by uid limit 1', ['passenger']);

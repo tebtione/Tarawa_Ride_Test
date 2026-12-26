@@ -12,6 +12,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -ne 7 -or $PSVersionTable.PSVersion -lt [version]'7.5') { throw 'PowerShell 7.5 or newer is required.' }
+if ($Mode -eq 'Live') { throw 'Live Firebase execution is disabled. Use Synthetic mode only until a separately approved owner-side supervisor is integrated.' }
 $prefix = if ($Mode -eq 'Synthetic') { 'tarawa-synthetic-' } else { 'tarawa-firebase-' }
 if (-not $PipeName.StartsWith($prefix, [StringComparison]::Ordinal)) { throw 'Pipe name does not match the selected mode.' }
 

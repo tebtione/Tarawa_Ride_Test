@@ -17,7 +17,7 @@ if (-not $item.PSIsContainer) { throw 'Evidence destination is not a directory.'
 if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Evidence destination is a reparse point.' }
 
 $acl = Get-Acl -LiteralPath $EvidenceDirectory
-$allowedRights = [IO.FileSystemRights]::Modify -bor [IO.FileSystemRights]::Write
+$allowedRights = [System.Security.AccessControl.FileSystemRights]::Modify -bor [System.Security.AccessControl.FileSystemRights]::Write
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $owner = ([Security.Principal.NTAccount]::new('SALUT\tebak')).Translate([Security.Principal.SecurityIdentifier])
 

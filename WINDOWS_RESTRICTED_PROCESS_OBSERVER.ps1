@@ -13,11 +13,17 @@ param(
 
     [Parameter(Mandatory)]
     [ValidatePattern('^[A-F0-9]{64}$')]
-    [string]$ExpectedProbeSha256
+    [string]$ExpectedProbeSha256,
+
+    [ValidatePattern('^C:\\(?:Users\\tebak\\OneDrive\\Desktop\\Tarawa_Ride_Test\\WINDOWS_RESTRICTED_REHEARSAL_SYNTHETIC\.ps1|TarawaRehearsal\\synthetic-probe\\WINDOWS_RESTRICTED_REHEARSAL_SYNTHETIC\.ps1)$')]
+    [string]$ProbePath
 )
 
 $ErrorActionPreference = 'Stop'
-$probePath = Join-Path $PSScriptRoot 'WINDOWS_RESTRICTED_REHEARSAL_SYNTHETIC.ps1'
+if ([string]::IsNullOrWhiteSpace($ProbePath)) {
+    $ProbePath = Join-Path $PSScriptRoot 'WINDOWS_RESTRICTED_REHEARSAL_SYNTHETIC.ps1'
+}
+$probePath = $ProbePath
 $expectedExecutable = 'C:\Program Files\PowerShell\7\pwsh.exe'
 $restrictedSid = 'S-1-5-21-2370088039-1672668210-2177582017-1004'
 

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Tarawa Ride</string>
+    <string name="title_activity_main">Tarawa Ride</string>
+    <string name="package_name">com.tarawaride.app</string>
+    <string name="custom_url_scheme">com.tarawaride.app</string>
+</resources>
