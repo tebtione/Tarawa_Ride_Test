@@ -51,13 +51,21 @@ interface CapacitorConfig {
   };
 }
 
+const configuredAppId = (
+  globalThis as { process?: { env?: Record<string, string | undefined> } }
+).process?.env?.CAPACITOR_APP_ID?.trim();
+
+const configuredAppName = (
+  globalThis as { process?: { env?: Record<string, string | undefined> } }
+).process?.env?.CAPACITOR_APP_NAME?.trim();
+
 const configuredServerUrl = (
   globalThis as { process?: { env?: Record<string, string | undefined> } }
 ).process?.env?.CAPACITOR_SERVER_URL?.trim();
 
 const config: CapacitorConfig = {
-  appId: 'com.tarawaride.app',
-  appName: 'Tarawa Ride',
+  appId: configuredAppId || 'com.tarawaride.app',
+  appName: configuredAppName || 'Tarawa Ride',
   webDir: 'dist',
   backgroundColor: '#1D3D84',
   server: {

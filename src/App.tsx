@@ -1324,13 +1324,24 @@ function AuthenticatedAppGate() {
 }
 
 export default function App() {
+  const offlineSynthetic = import.meta.env.VITE_TARAWA_OFFLINE_SYNTHETIC === 'true';
   return (
-    <AppErrorBoundary>
+    <>
+      {offlineSynthetic && (
+        <div
+          role="status"
+          className="fixed left-1/2 top-1 z-[100] -translate-x-1/2 rounded-md border border-amber-400 bg-amber-100 px-3 py-1 text-[10px] font-bold text-amber-950 shadow-sm dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
+        >
+          DEVELOPMENT TEST — NO REAL TRANSACTIONS
+        </div>
+      )}
+      <AppErrorBoundary>
       <ThemeProvider>
         <AuthProvider>
           <AuthenticatedAppGate />
         </AuthProvider>
       </ThemeProvider>
-    </AppErrorBoundary>
+      </AppErrorBoundary>
+    </>
   );
 }

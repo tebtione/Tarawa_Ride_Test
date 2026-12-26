@@ -82,12 +82,68 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+const OFFLINE_SYNTHETIC = import.meta.env.VITE_TARAWA_OFFLINE_SYNTHETIC === 'true';
+const SYNTHETIC_USER: AuthSessionUser = {
+  uid: 'synthetic-offline-user',
+  email: 'synthetic@example.test',
+  displayName: 'Synthetic Test Traveler',
+  photoURL: null,
+  phoneNumber: '+68670000000',
+  authProvider: 'email',
+};
+const SYNTHETIC_PROFILE: UserProfile = {
+  id: 900001,
+  uid: SYNTHETIC_USER.uid,
+  email: SYNTHETIC_USER.email || 'synthetic@example.test',
+  fullName: SYNTHETIC_USER.displayName || 'Synthetic Test Traveler',
+  phone: '+68670000000',
+  role: 'passenger',
+  countryCode: 'KI',
+  preferredCityId: 1,
+  preferredLanguage: 'en',
+  preferredCurrency: 'AUD',
+  referralCode: 'TR-SYNTHETIC',
+  rating: 5,
+  rewardPoints: 0,
+  avatarUrl: '',
+};
+const SYNTHETIC_DRIVER: DriverRecord = {
+  id: 900002,
+  uid: SYNTHETIC_USER.uid,
+  fullName: SYNTHETIC_USER.displayName || 'Synthetic Test Driver',
+  email: SYNTHETIC_USER.email || 'synthetic@example.test',
+  phone: '+68670000001',
+  countryCode: 'KI',
+  cityId: 1,
+  vehicleCategorySlug: 'economy',
+  vehicleMake: 'Synthetic',
+  vehicleModel: 'Test Vehicle',
+  vehicleYear: 2026,
+  vehicleColor: 'Blue',
+  passengerCapacity: 4,
+  plateNumber: 'SYNTH-001',
+  verificationStatus: 'approved',
+  backgroundCheckStatus: 'passed',
+  isOnline: false,
+  currentLat: 1.3291,
+  currentLng: 172.979,
+  heading: 0,
+  lastLocationAt: null,
+  lastAvailabilityAt: null,
+  rating: 5,
+  totalTrips: 0,
+  availableBalanceUsd: 0,
+  avatarUrl: '',
+  safetyRulesAcceptedAt: new Date().toISOString(),
+  safetyChecklistDone: true,
+};
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [firebaseUser, setFirebaseUser] = useState<AuthSessionUser | null>(null);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [driverProfile, setDriverProfile] = useState<DriverRecord | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<AuthSessionUser | null>(OFFLINE_SYNTHETIC ? SYNTHETIC_USER : null);
+  const [profile, setProfile] = useState<UserProfile | null>(OFFLINE_SYNTHETIC ? SYNTHETIC_PROFILE : null);
+  const [driverProfile, setDriverProfile] = useState<DriverRecord | null>(OFFLINE_SYNTHETIC ? SYNTHETIC_DRIVER : null);
   const [isOwner, setIsOwner] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(OFFLINE_SYNTHETIC ? false : true);
   const [authError, setAuthError] = useState<string | null>(null);
 
   // Keep auth tokens strictly in JS memory (never in localStorage or sessionStorage)
@@ -111,6 +167,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const authFetch = useCallback(
     async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      if (OFFLINE_SYNTHETIC) {
+        return new Response(JSON.stringify({
+          ok: false,
+          syntheticOnly: true,
+          error: 'Offline synthetic build: live backend unavailable.',
+        }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+      }
       const token = (await getFreshToken()) || tokenRef.current;
       const headers = new Headers(init.headers);
       if (token) {
@@ -187,6 +250,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [authFetch]);
 
   useEffect(() => {
+    if (OFFLINE_SYNTHETIC) {
+      setFirebaseUser(SYNTHETIC_USER);
+      setProfile(SYNTHETIC_PROFILE);
+      setDriverProfile(SYNTHETIC_DRIVER);
+      setIsOwner(false);
+      setLoading(false);
+      return;
+    }
     let active = true;
 
     // Safety guard so iPhone Safari / Private Mode never hangs indefinitely on "Checking your session..."
@@ -290,6 +361,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const signInWithGoogle = useCallback(async () => {
+    if (OFFLINE_SYNTHETIC) {
+      setAuthError('Offline synthetic build: live Google authentication is disabled.');
+      return;
+    }
     setAuthError(null);
     try {
       // iPhone Home Screen Web Clips block window.open popups reliably; use redirect directly
@@ -338,6 +413,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithEmail = useCallback(
     async (email: string, password: string): Promise<boolean> => {
+      if (OFFLINE_SYNTHETIC) {
+        setAuthError('Offline synthetic build: email authentication is disabled.');
+        return false;
+      }
       setAuthError(null);
       try {
         const res = await fetch('/api/auth/email/login', {
@@ -363,6 +442,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const registerWithEmail = useCallback(
     async (params: EmailRegisterParams): Promise<boolean> => {
+      if (OFFLINE_SYNTHETIC) {
+        setAuthError('Offline synthetic build: email registration is disabled.');
+        return false;
+      }
       setAuthError(null);
       try {
         const res = await fetch('/api/auth/email/register', {
@@ -388,6 +471,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithPhone = useCallback(
     async (phone: string, password: string): Promise<boolean> => {
+      if (OFFLINE_SYNTHETIC) {
+        setAuthError('Offline synthetic build: phone authentication is disabled.');
+        return false;
+      }
       setAuthError(null);
       try {
         const res = await fetch('/api/auth/phone/login', {
@@ -413,6 +500,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const registerWithPhone = useCallback(
     async (params: PhoneRegisterParams): Promise<boolean> => {
+      if (OFFLINE_SYNTHETIC) {
+        setAuthError('Offline synthetic build: phone registration is disabled.');
+        return false;
+      }
       setAuthError(null);
       try {
         const res = await fetch('/api/auth/phone/register', {
@@ -437,6 +528,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const findAccount = useCallback(async (query: string): Promise<FindAccountResult | null> => {
+    if (OFFLINE_SYNTHETIC) {
+      setAuthError('Offline synthetic build: account lookup is disabled.');
+      return null;
+    }
     setAuthError(null);
     try {
       const res = await fetch('/api/auth/find-account', {
@@ -458,6 +553,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    if (OFFLINE_SYNTHETIC) {
+      setFirebaseUser(SYNTHETIC_USER);
+      setProfile(SYNTHETIC_PROFILE);
+      setDriverProfile(SYNTHETIC_DRIVER);
+      setIsOwner(false);
+      setAuthError(null);
+      return;
+    }
     if (driverProfile) {
       try {
         await authFetch('/api/driver/availability', {
@@ -487,6 +590,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const deleteAccount = useCallback(
     async (confirmText: string): Promise<{ ok: boolean; error?: string }> => {
+      if (OFFLINE_SYNTHETIC) {
+        return { ok: false, error: 'Offline synthetic build: account deletion is disabled.' };
+      }
       try {
         const res = await authFetch('/api/me', {
           method: 'DELETE',

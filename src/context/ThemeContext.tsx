@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import { resolveSystemTheme } from '../lib/offlineAuthPolicy.ts';
 
 export type ScreenTheme = 'light' | 'dark';
 
@@ -18,7 +19,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     if (typeof window === 'undefined') return 'light';
     try {
       const saved = window.localStorage.getItem(STORAGE_KEY);
-      return saved === 'dark' ? 'dark' : 'light';
+      return resolveSystemTheme(saved, window.matchMedia('(prefers-color-scheme: dark)').matches);
     } catch {
       return 'light';
     }
@@ -26,6 +27,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const root = document.documentElement;
+    root.dataset.theme = theme;
     if (theme === 'dark') {
       root.classList.add('dark');
       root.style.colorScheme = 'dark';
@@ -39,6 +41,17 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       // Ignore storage quota errors
     }
   }, [theme]);
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const handleSystemTheme = (event: MediaQueryListEvent) => {
+      let saved: string | null = null;
+      try { saved = window.localStorage.getItem(STORAGE_KEY); } catch { /* Storage unavailable */ }
+      if (!saved) setThemeState(event.matches ? 'dark' : 'light');
+    };
+    media.addEventListener?.('change', handleSystemTheme);
+    return () => media.removeEventListener?.('change', handleSystemTheme);
+  }, []);
 
   const setTheme = (next: ScreenTheme) => setThemeState(next);
   const toggleTheme = () => setThemeState((prev) => (prev === 'light' ? 'dark' : 'light'));

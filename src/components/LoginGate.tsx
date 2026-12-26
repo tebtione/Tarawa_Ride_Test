@@ -19,6 +19,7 @@ import {
 import tarawaBeachImg from '../assets/images/tarawa_island_beach_1796804987135.jpg';
 import { FindAccountResult } from '../context/AuthContext.tsx';
 import { useTheme } from '../context/ThemeContext.tsx';
+import { canAttemptAuthentication, offlineAuthMessage } from '../lib/offlineAuthPolicy.ts';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 import { formatPhoneForCountry, validatePhoneForCountry } from '../lib/countryFormats.ts';
 import { LegalPageKind } from './LegalPages.tsx';
@@ -153,6 +154,10 @@ export function LoginGate({
 
   const handlePhoneSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (typeof navigator !== 'undefined' && !canAttemptAuthentication(navigator.onLine)) {
+      setLocalError(offlineAuthMessage('sign-in'));
+      return;
+    }
     if (busy) return;
     onClearError();
     setLocalError(null);
@@ -191,6 +196,10 @@ export function LoginGate({
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (typeof navigator !== 'undefined' && !canAttemptAuthentication(navigator.onLine)) {
+      setLocalError(offlineAuthMessage('register'));
+      return;
+    }
     if (busy) return;
     onClearError();
     setLocalError(null);
@@ -241,6 +250,10 @@ export function LoginGate({
 
   const handleFindSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (typeof navigator !== 'undefined' && !canAttemptAuthentication(navigator.onLine)) {
+      setLocalError(offlineAuthMessage('find-account'));
+      return;
+    }
     if (busy) return;
     onClearError();
     setLocalError(null);
