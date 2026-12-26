@@ -10,6 +10,14 @@
 @layer base {
   :root {
     --android-status-inset-top: 0px;
+    --android-safe-area-inset-bottom: 0px;
+    --app-safe-area-top: max(env(safe-area-inset-top, 0px), var(--android-status-inset-top, 0px));
+    --app-safe-area-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-safe-area-inset-bottom, 0px));
+  }
+
+  html {
+    scroll-padding-block-start: calc(var(--app-safe-area-top) + 5.5rem);
+    scroll-padding-block-end: calc(var(--app-safe-area-bottom) + 1rem);
   }
 
   body {
@@ -47,11 +55,11 @@
 }
 
 .safe-area-top {
-  padding-top: max(env(safe-area-inset-top, 0px), var(--android-status-inset-top, 0px));
+  padding-top: var(--app-safe-area-top);
 }
 
 .safe-area-sticky {
-  top: max(env(safe-area-inset-top, 0px), var(--android-status-inset-top, 0px));
+  top: var(--app-safe-area-top);
 }
 
 .modern-card {

@@ -7,9 +7,15 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import {
   createMonotonicSession,
+  classifyCleanupEvidence,
   decideDeviceAction,
   isWatchdogHeartbeatHealthy,
   sanitizeAndroidLogLine,
+  redactSensitiveText,
+  selectSanitizedAndroidLogRecords,
+  parseAndroidProcessLifecycleLine,
+  parseSyntheticPidOutput,
+  SyntheticProcessIdentityTracker,
   AndroidSyntheticTestSupervisor,
   SYNTHETIC_PACKAGE,
 } from '../ANDROID_SYNTHETIC_TEST_SUPERVISOR.mjs';
@@ -57,6 +63,8 @@ test('expired session permits only synthetic safety cleanup and verification', (
   }
   assert.equal(decision({ now: 1000n, action: 'forceStopSynthetic' }).allowed, true);
   assert.equal(decision({ now: 1000n, action: 'verifyCleanup' }).allowed, true);
+  assert.equal(decision({ now: 1000n, action: 'readSyntheticPid' }).allowed, true);
+  assert.equal(decision({ now: 2000n, action: 'readSyntheticPid' }).reason, 'HardDeadlineExpired');
   assert.equal(decision({ now: 1000n, action: 'forceStopOriginal' }).allowed, false);
   assert.equal(decision({ now: 1000n, action: 'uninstall' }).allowed, false);
   assert.equal(decision({ now: 1000n, action: 'clearAppData' }).allowed, false);
@@ -74,6 +82,8 @@ test('stale or future watchdog heartbeat is unhealthy', () => {
   assert.equal(isWatchdogHeartbeatHealthy({ nowMonotonicNs: 5_000_000_000n, heartbeatMonotonicNs: 1_000_000_000n }), false);
   assert.equal(isWatchdogHeartbeatHealthy({ nowMonotonicNs: 1_000n, heartbeatMonotonicNs: 2_000n }), false);
   assert.equal(isWatchdogHeartbeatHealthy({ nowMonotonicNs: 1_000n, heartbeatMonotonicNs: null }), false);
+  assert.equal(isWatchdogHeartbeatHealthy({ nowMonotonicNs: 1_100n, heartbeatMonotonicNs: 1_000n, expectedInstanceId: 'watchdog-a', heartbeatInstanceId: 'watchdog-b' }), false);
+  assert.equal(isWatchdogHeartbeatHealthy({ nowMonotonicNs: 1_100n, heartbeatMonotonicNs: 1_000n, expectedInstanceId: 'watchdog-a', heartbeatInstanceId: 'watchdog-a' }), true);
 });
 
 test('Android logs are PID-filtered, privacy-redacted, and handle PID changes', () => {
@@ -87,6 +97,56 @@ test('Android logs are PID-filtered, privacy-redacted, and handle PID changes', 
   assert.ok(redacted.includes('idToken=[REDACTED]'));
   const afterPidChange = sanitizeAndroidLogLine(second, new Set(['1111', '2222']));
   assert.match(afterPidChange, /AndroidRuntime: FATAL EXCEPTION/);
+  assert.deepEqual(selectSanitizedAndroidLogRecords([first, second, unrelated], new Set(['1111'])).map((record) => record.pid), ['1111']);
+  assert.deepEqual(selectSanitizedAndroidLogRecords([first, second, unrelated], new Set(['1111', '2222'])).map((record) => record.pid), ['1111', '2222']);
+  const secrets = redactSensitiveText('Authorization: Bearer bearer-secret apiKey=api-secret cardNumber=4111 1111 1111 1111');
+  assert.doesNotMatch(secrets, /bearer-secret|api-secret|4111/);
+  assert.match(secrets, /REDACTED/);
+});
+
+test('process identity binds package lifecycle to the app PID and separates restarts/PID reuse', () => {
+  const tracker = new SyntheticProcessIdentityTracker('run-pid-fixture');
+  const started = '12-26 09:13:41.064 19407 19444 I ActivityManager: Start proc 25310:com.tarawaride.app.offline/u0a285 for next-top-activity';
+  const otherApp = '12-26 09:13:42.064 19407 19444 I ActivityManager: Start proc 9208:com.example.unrelated/u0a100 for next-top-activity';
+  const died = '12-26 09:14:01.000 19407 19444 I ActivityManager: Process 25310:com.tarawaride.app.offline/u0a285 (pid 25310) has died';
+
+  assert.equal(parseAndroidProcessLifecycleLine(otherApp).belongsToPackage, false);
+  assert.equal(parseAndroidProcessLifecycleLine(started).pid, '25310');
+  tracker.observeLogLine(started);
+  const first = tracker.get('25310');
+  assert.equal(first.packageId, SYNTHETIC_PACKAGE);
+  assert.equal(first.observedBy, 'activity-manager');
+  assert.equal(tracker.get('9208'), null);
+
+  tracker.observeLogLine(died);
+  assert.equal(tracker.get('25310'), null);
+  tracker.observeLogLine(otherApp);
+  assert.equal(tracker.get('9208'), null);
+
+  tracker.observePidSnapshot('25310');
+  const restarted = tracker.get('25310');
+  assert.equal(restarted.generation, 2);
+  assert.notEqual(restarted.processInstanceId, first.processInstanceId);
+  tracker.observePidSnapshot('');
+  assert.equal(tracker.get('25310'), null);
+  assert.deepEqual(parseSyntheticPidOutput('25310 25310 not-a-pid 0'), ['25310']);
+  assert.equal(tracker.history[0].endedBy, 'activity-manager-death');
+  assert.equal(tracker.history[1].endedBy, 'pidof-snapshot');
+
+  const snapshotFirst = new SyntheticProcessIdentityTracker('run-pid-race');
+  snapshotFirst.observePidSnapshot('25310');
+  snapshotFirst.observeLogLine(started);
+  assert.equal(snapshotFirst.get('25310').generation, 1);
+  assert.equal(snapshotFirst.get('25310').observedBy, 'pidof+activity-manager');
+  snapshotFirst.observeLogLine(started);
+  assert.equal(snapshotFirst.get('25310').generation, 2);
+  assert.equal(snapshotFirst.history[0].endedBy, 'process-restarted');
+
+  const reusedPid = new SyntheticProcessIdentityTracker('run-pid-reuse');
+  reusedPid.observeLogLine(started.replace('25310:', '9208:'));
+  reusedPid.observeLogLine(otherApp);
+  assert.equal(reusedPid.get('9208'), null);
+  assert.equal(reusedPid.history[0].endedBy, 'pid-reused-by-unrelated-package');
 });
 
 test('independent watchdog force-stops only the synthetic package at a short mocked deadline', async () => {
@@ -100,6 +160,7 @@ test('independent watchdog force-stops only the synthetic package at a short moc
       ...clock,
       sessionId: 'mock-short-session',
       serial: 'MOCK-DEVICE-NO-ADB',
+      deviceIdentity: { verified: true, serial: 'MOCK-DEVICE-NO-ADB', model: 'Fixture', buildFingerprint: 'mock' },
       adbPath: 'MOCK-ADB-NOT-INVOKED',
       packageId: SYNTHETIC_PACKAGE,
       mockRunner: true,
@@ -109,18 +170,41 @@ test('independent watchdog force-stops only the synthetic package at a short moc
       stdio: 'ignore',
       windowsHide: true,
     });
-    const ready = join(directory, 'watchdog-ready.json');
-    await waitForState(ready, (state) => state.sessionId === session.sessionId);
-    const statePath = join(directory, 'watchdog-state.json');
-    const timedOutState = await waitForState(statePath, (state) => state.status === 'ACTION_DEADLINE_STOPPED');
-    assert.equal(timedOutState.package, SYNTHETIC_PACKAGE);
-    assert.equal(timedOutState.reason, 'ActionDeadlineExpired');
-    assert.equal(timedOutState.timedOut, true);
-    assert.ok(BigInt(timedOutState.actualStopMonotonicNs) >= BigInt(session.actionDeadlineMonotonicNs));
+    const ready = join(directory, `watchdog-ready-${session.sessionId}.json`);
+    await waitForState(ready, (state) => state.sessionId === session.sessionId, 60000);
+    const statePath = join(directory, `watchdog-state-${session.sessionId}.json`);
+    const initialState = JSON.parse(await readFile(statePath, 'utf8'));
+    assert.equal(initialState.status, 'RUNNING');
+    assert.equal(initialState.runId, session.sessionId);
+    assert.equal(initialState.packageId, SYNTHETIC_PACKAGE);
+    assert.equal(initialState.cleanupAttempts.length, 0);
+    assert.equal(initialState.deviceIdentity.verified, true);
+    assert.equal(initialState.processIdentity.watchdog.runId, session.sessionId);
+    assert.ok(initialState.processIdentity.watchdog.instanceId);
+    const heartbeat = JSON.parse(await readFile(join(directory, `watchdog-heartbeat-${session.sessionId}.json`), 'utf8'));
+    assert.equal(heartbeat.runId, session.sessionId);
+    assert.equal(heartbeat.deviceIdentity.verified, true);
+    assert.equal(heartbeat.packageId, SYNTHETIC_PACKAGE);
+    assert.equal(heartbeat.processIdentity.watchdog.instanceId, initialState.processIdentity.watchdog.instanceId);
+    assert.equal(heartbeat.monotonicDeadlines.hardDeadlineMonotonicNs, session.hardDeadlineMonotonicNs);
+    assert.equal(heartbeat.cleanupFinalOutcome, 'NOT_STARTED');
+    assert.ok(heartbeat.heartbeatUtc);
+    const timedOutState = await waitForState(statePath, (state) => state.status === 'ACTION_DEADLINE_STOPPED', 60000);
+    assert.equal(timedOutState.packageId, SYNTHETIC_PACKAGE);
+    assert.equal(timedOutState.lastCleanupAttempt.reason, 'ActionDeadlineExpired');
+    assert.equal(timedOutState.lastCleanupAttempt.timedOut, true);
+    assert.ok(BigInt(timedOutState.lastCleanupAttempt.attemptCompletedMonotonicNs) >= BigInt(session.actionDeadlineMonotonicNs));
+    assert.equal(timedOutState.cleanupVerified, true);
+    assert.equal(timedOutState.applicationProcessAbsent, true);
+    assert.equal(timedOutState.cleanupAttempts[0].package, SYNTHETIC_PACKAGE);
 
-    await writeFile(join(directory, 'watchdog-stop.request'), 'authorized test cleanup');
-    const cleaned = await waitForState(statePath, (state) => state.status === 'CLEANED');
-    assert.equal(cleaned.package, SYNTHETIC_PACKAGE);
+    await writeFile(join(directory, `watchdog-stop-${session.sessionId}.request`), 'authorized test cleanup');
+    const cleaned = await waitForState(statePath, (state) => state.status === 'CLEANED', 60000);
+    assert.equal(cleaned.packageId, SYNTHETIC_PACKAGE);
+    assert.equal(classifyCleanupEvidence(cleaned, session.sessionId), 'PASS');
+    assert.ok(cleaned.completionUtc);
+    assert.ok(BigInt(cleaned.completionMonotonicNs) >= BigInt(session.actionDeadlineMonotonicNs));
+    assert.ok((await readFile(join(directory, `watchdog-events-${session.sessionId}.jsonl`), 'utf8')).includes('cleanup-completed'));
     assert.equal(session.liveFirebaseAuthorization, false);
     assert.equal(session.packageId, 'com.tarawaride.app.offline');
     assert.equal(session.packageId === 'com.tarawaride.app', false);
@@ -130,7 +214,180 @@ test('independent watchdog force-stops only the synthetic package at a short moc
   }
 });
 
+test('supervisor finish persists a verified per-run cleanup completion record', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tarawa-synthetic-finish-'));
+  let child;
+  try {
+    const sessionId = 'mock-finish-session';
+    const sessionPath = join(directory, 'session.json');
+    const session = {
+      ...createMonotonicSession({ durationSeconds: 20 }),
+      sessionId,
+      serial: 'MOCK-DEVICE-NO-ADB',
+      deviceIdentity: { verified: true, serial: 'MOCK-DEVICE-NO-ADB', model: 'Fixture', buildFingerprint: 'mock' },
+      packageId: SYNTHETIC_PACKAGE,
+      adbPath: 'MOCK-ADB-NOT-INVOKED',
+      evidenceDirectory: directory,
+      mockRunner: true,
+    };
+    await writeFile(sessionPath, JSON.stringify(session));
+    child = spawn(process.execPath, [watchdogScript, '--watchdog', sessionPath], { stdio: 'ignore', windowsHide: true });
+    const readyPath = join(directory, `watchdog-ready-${sessionId}.json`);
+    const ready = await waitForState(readyPath, (record) => record.sessionId === sessionId, 60000);
+    const supervisor = new AndroidSyntheticTestSupervisor({ session, sessionPath, watchdogPid: ready.watchdogPid });
+
+    const state = await supervisor.finish();
+    assert.equal(state.status, 'CLEANED');
+    assert.equal(classifyCleanupEvidence(state, sessionId), 'PASS');
+    assert.equal(state.cleanupAttempts.length, 1);
+    assert.equal(state.lastCleanupAttempt.reason, 'AuthorizedCleanup');
+    assert.equal(state.applicationProcessAbsent, true);
+
+    const finish = JSON.parse(await readFile(join(directory, `supervisor-finish-${sessionId}.json`), 'utf8'));
+    assert.equal(finish.runId, sessionId);
+    assert.equal(finish.status, 'PASS');
+    assert.ok(finish.completedUtc);
+    assert.ok(BigInt(finish.completionMonotonicNs) > 0n);
+  } finally {
+    if (child && child.exitCode === null) child.kill();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('unexpected watchdog termination fails closed', () => {
+  assert.equal(decision({ now: 500n, watchdogHealthy: false, action: 'verifyCleanup' }).allowed, true);
+  assert.equal(decision({ now: 500n, watchdogHealthy: false, action: 'tap' }).reason, 'WatchdogUnavailable');
+  assert.equal(decision({ now: 500n, watchdogHealthy: false, action: 'forceStopSynthetic' }).allowed, true);
+  assert.equal(decision({ now: 500n, watchdogHealthy: false, action: 'forceStopOriginal' }).allowed, false);
+});
+
+test('cleanup failure remains retry-only and never permits new UI actions', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tarawa-synthetic-watchdog-cleanup-fail-'));
+  let child;
+  try {
+    const startedMonotonicNs = process.hrtime.bigint();
+    const clock = createMonotonicSession({ durationSeconds: 1, startedMonotonicNs });
+    const sessionPath = join(directory, 'session.json');
+    const session = {
+      ...clock,
+      sessionId: 'mock-cleanup-failure',
+      serial: 'MOCK-DEVICE-NO-ADB',
+      deviceIdentity: { verified: true, serial: 'MOCK-DEVICE-NO-ADB', model: 'Fixture', buildFingerprint: 'mock' },
+      adbPath: 'MOCK-ADB-NOT-INVOKED',
+      packageId: SYNTHETIC_PACKAGE,
+      mockRunner: true,
+      mockCleanupExitCode: 1,
+    };
+    await writeFile(sessionPath, JSON.stringify(session));
+    child = spawn(process.execPath, [watchdogScript, '--watchdog', sessionPath], { stdio: 'ignore', windowsHide: true });
+    const ready = join(directory, `watchdog-ready-${session.sessionId}.json`);
+    await waitForState(ready, (state) => state.sessionId === session.sessionId, 60000);
+    const statePath = join(directory, `watchdog-state-${session.sessionId}.json`);
+    const failedState = await waitForState(statePath, (state) => state.status === 'CLEANUP_RETRYING', 60000);
+    assert.equal(failedState.packageId, SYNTHETIC_PACKAGE);
+    assert.equal(failedState.lastCleanupAttempt.succeeded, false);
+    assert.equal(failedState.lastCleanupAttempt.result, 'FAILED');
+    assert.equal(classifyCleanupEvidence(failedState, session.sessionId), 'INCONCLUSIVE');
+    assert.ok(failedState.cleanupAttempts.length >= 1);
+    assert.equal(decision({ now: 1000n, watchdogHealthy: true, action: 'tap' }).reason, 'ActionDeadlineExpired');
+  } finally {
+    if (child && child.exitCode === null) child.kill();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('unauthorized package identifier stops watchdog startup', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tarawa-synthetic-watchdog-package-'));
+  let child;
+  try {
+    const startedMonotonicNs = process.hrtime.bigint();
+    const clock = createMonotonicSession({ durationSeconds: 1, startedMonotonicNs });
+    const sessionPath = join(directory, 'session.json');
+    await writeFile(sessionPath, JSON.stringify({
+      ...clock,
+      sessionId: 'unauthorized-package',
+      serial: 'MOCK-DEVICE-NO-ADB',
+      adbPath: 'MOCK-ADB-NOT-INVOKED',
+      packageId: 'com.tarawaride.app',
+      mockRunner: true,
+      liveFirebaseAuthorization: false,
+    }));
+    child = spawn(process.execPath, [watchdogScript, '--watchdog', sessionPath], { stdio: 'ignore', windowsHide: true });
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
+    assert.equal(await readFile(join(directory, `watchdog-ready-unauthorized-package.json`), 'utf8').then(() => true, () => false), false);
+    assert.equal(decision({ now: 100n, watchdogHealthy: false, action: 'launchSynthetic' }).reason, 'WatchdogUnavailable');
+  } finally {
+    if (child && child.exitCode === null) child.kill();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('a failed or missing timer cannot authorize a tap or a package change', () => {
   assert.equal(decision({ now: 500n, watchdogHealthy: false, action: 'tap' }).allowed, false);
   assert.equal(decision({ now: 500n, watchdogHealthy: false, action: 'installApproved' }).allowed, false);
-  assert.equal(decision({ now: 500n, watchdogHealthy: false, action: 'forceStopO
+  assert.equal(decision({ now: 500n, watchdogHealthy: false, action: 'forceStopOriginal' }).allowed, false);
+});
+
+test('empty PID-filtered logs are classified INCONCLUSIVE', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tarawa-synthetic-empty-log-'));
+  try {
+    const supervisor = new AndroidSyntheticTestSupervisor({
+      session: { sessionId: 'empty-log-fixture', evidenceDirectory: directory },
+      sessionPath: join(directory, 'session.json'),
+      watchdogPid: 0,
+    });
+    const result = await supervisor.stopSanitizedLogCapture();
+    assert.equal(result.status, 'INCONCLUSIVE');
+    assert.equal(result.lineCount, 0);
+    assert.match(await readFile(result.path, 'utf8'), /INCONCLUSIVE/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('missing, mismatched, or incomplete cleanup evidence never passes', () => {
+  assert.equal(classifyCleanupEvidence(null, 'run-1'), 'INCONCLUSIVE');
+  const identity = { verified: true, serial: 'MOCK-DEVICE-NO-ADB' };
+  assert.equal(classifyCleanupEvidence({ runId: 'run-2', packageId: SYNTHETIC_PACKAGE, deviceIdentity: identity, cleanupFinalOutcome: 'PASS', cleanupVerified: true, applicationProcessAbsent: true, completionUtc: 'x', completionMonotonicNs: '1' }, 'run-1'), 'INCONCLUSIVE');
+  assert.equal(classifyCleanupEvidence({ runId: 'run-1', packageId: SYNTHETIC_PACKAGE, cleanupFinalOutcome: 'PASS', cleanupVerified: true, applicationProcessAbsent: true, completionUtc: 'x', completionMonotonicNs: '1' }, 'run-1'), 'INCONCLUSIVE');
+  assert.equal(classifyCleanupEvidence({ runId: 'run-1', packageId: SYNTHETIC_PACKAGE, deviceIdentity: identity, cleanupFinalOutcome: 'INCOMPLETE' }, 'run-1'), 'INCONCLUSIVE');
+  assert.equal(classifyCleanupEvidence({ runId: 'run-1', packageId: SYNTHETIC_PACKAGE, deviceIdentity: identity, cleanupFinalOutcome: 'FAIL' }, 'run-1'), 'FAIL');
+  assert.equal(classifyCleanupEvidence({ runId: 'run-1', packageId: SYNTHETIC_PACKAGE, deviceIdentity: identity, cleanupFinalOutcome: 'PASS', cleanupVerified: true, applicationProcessAbsent: true, completionUtc: '2026-12-26T00:00:00.000Z', completionMonotonicNs: '10' }, 'run-1'), 'PASS');
+});
+
+test('device identity verifier rejects serial mismatch and incomplete metadata', async () => {
+  const { verifyAdbDeviceIdentity } = await import('../ANDROID_SYNTHETIC_TEST_SUPERVISOR.mjs');
+  assert.throws(() => verifyAdbDeviceIdentity({ expectedSerial: 'approved', adbSerial: 'other', model: 'Fixture', buildFingerprint: 'mock' }), /serial does not match/);
+  assert.throws(() => verifyAdbDeviceIdentity({ expectedSerial: 'approved', adbSerial: 'approved', model: '', buildFingerprint: 'mock' }), /identity is incomplete/);
+  const identity = verifyAdbDeviceIdentity({ expectedSerial: 'approved', adbSerial: 'approved', model: 'Fixture', buildFingerprint: 'mock' });
+  assert.equal(identity.verified, true);
+  assert.equal(identity.serial, 'approved');
+  assert.ok(identity.verifiedUtc);
+  assert.ok(BigInt(identity.verifiedMonotonicNs) > 0n);
+});
+
+test('production supervisor rejects unapproved devices and fixture watchdog mode', async () => {
+  await assert.rejects(
+    AndroidSyntheticTestSupervisor.start({
+      serial: 'OTHER-DEVICE',
+      adbPath: 'not-invoked',
+      approvedApkPath: 'not-read',
+      approvedSha256: '0'.repeat(64),
+      ownerApprovalReference: 'explicit owner approval',
+      evidenceDirectory: join(tmpdir(), 'unused-wrong-device'),
+    }),
+    /Only approved device/
+  );
+  await assert.rejects(
+    AndroidSyntheticTestSupervisor.start({
+      serial: 'ZD222N3P6S',
+      adbPath: 'not-invoked',
+      approvedApkPath: 'not-read',
+      approvedSha256: '0'.repeat(64),
+      ownerApprovalReference: 'explicit owner approval',
+      evidenceDirectory: join(tmpdir(), 'unused-mock-device'),
+      mockRunner: true,
+    }),
+    /fixture-only/
+  );
+});

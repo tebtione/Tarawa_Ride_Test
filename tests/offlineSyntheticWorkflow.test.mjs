@@ -4,8 +4,11 @@ import { createOfflineSyntheticApi } from '../src/lib/offlineSyntheticApi.ts';
 import {
   findSyntheticCity,
   isSyntheticLocationInArea,
+  OFFLINE_SYNTHETIC_CATEGORIES,
+  OFFLINE_SYNTHETIC_PLACES,
   resolveSyntheticGps,
 } from '../src/data/offlineSyntheticCatalog.ts';
+import { calculateFareBreakdown, haversineKm } from '../src/lib/pricing.ts';
 
 function createTestApi() {
   const values = new Map();
@@ -99,6 +102,115 @@ test('synthetic passenger and driver share a PIN-gated, simulated ride lifecycle
 
   const payout = await request('/api/driver/payouts', 'POST', { amountUsd: 20 });
   assert.equal(payout.status, 403);
+});
+
+test('Utah County synthetic ride preserves lifecycle, history, and nonpayable financial invariants', async () => {
+  const request = createTestApi();
+  const countryCode = 'US';
+  const cityId = 103;
+  const city = findSyntheticCity(countryCode, cityId);
+  assert.ok(city);
+
+  const selectedArea = await request('/api/passenger/operating-area', 'POST', { countryCode, cityId });
+  assert.equal(selectedArea.body.city.name, 'Utah County');
+  const online = await setDriverOnline(request, countryCode, cityId);
+  assert.equal(online.status, 200);
+  assert.equal(online.body.driver.isOnline, true);
+
+  const pickup = resolveSyntheticGps(city, 'passenger');
+  const destination = OFFLINE_SYNTHETIC_PLACES.find((place) => place.id === 'us-provo-center');
+  assert.ok(destination);
+  assert.equal(destination.city, 'Utah County');
+  assert.equal(isSyntheticLocationInArea(countryCode, cityId, pickup.lat, pickup.lng), true);
+  assert.equal(isSyntheticLocationInArea(countryCode, cityId, destination.lat, destination.lng), true);
+  const distanceKm = haversineKm(pickup.lat, pickup.lng, destination.lat, destination.lng);
+  const durationMin = Math.max(3, Math.ceil(distanceKm * 3));
+  const created = await request('/api/rides', 'POST', {
+    countryCode,
+    cityId,
+    serviceType: 'ride',
+    vehicleCategorySlug: 'economy',
+    pickupAddress: 'Utah County Synthetic GPS',
+    pickupLat: pickup.lat,
+    pickupLng: pickup.lng,
+    dropoffAddress: destination.address,
+    dropoffLat: destination.lat,
+    dropoffLng: destination.lng,
+    distanceKm,
+    durationMin,
+    adultAccompaniedConfirmed: true,
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.ride.status, 'requested');
+  assert.equal(created.body.ride.countryCode, countryCode);
+  assert.equal(created.body.ride.cityId, cityId);
+  assert.equal(created.body.ride.paymentStatus, 'simulated');
+  assert.equal(created.body.ride.paymentMethod, 'Synthetic Test Payment');
+  assert.equal(created.body.paymentReceipt.simulated, true);
+  assert.equal(created.body.paymentReceipt.totalPaidUsd, 0);
+
+  const ride = created.body.ride;
+  const economy = OFFLINE_SYNTHETIC_CATEGORIES.find((category) => category.slug === 'economy');
+  assert.ok(economy);
+  const expectedFare = calculateFareBreakdown({
+    distanceKm,
+    durationMin,
+    rule: {
+      baseFareUsd: economy.baseFareUsd,
+      perKmUsd: economy.perKmUsd,
+      perMinUsd: economy.perMinUsd,
+      bookingFeeUsd: economy.bookingFeeUsd,
+      serviceFeePct: economy.serviceFeePct,
+      commissionPct: economy.commissionPct,
+      minFareUsd: 1.95,
+      surgeMultiplier: city.surgeMultiplier,
+    },
+    paymentMethod: 'Synthetic Test Payment',
+  });
+  assert.equal(ride.currencyCode, 'USD');
+  assert.equal(ride.exchangeRate, 1);
+  assert.equal(ride.pickupAddress, 'Utah County Synthetic GPS');
+  assert.deepEqual([ride.pickupLat, ride.pickupLng], [pickup.lat, pickup.lng]);
+  assert.equal(ride.dropoffAddress, destination.address);
+  assert.deepEqual([ride.dropoffLat, ride.dropoffLng], [destination.lat, destination.lng]);
+  assert.equal(ride.grossFareUsd, expectedFare.grossFareUsd);
+  assert.equal(ride.commissionAmountUsd, expectedFare.commissionAmountUsd);
+  assert.equal(ride.driverEarningsUsd, expectedFare.driverEarningsUsd);
+  assert.equal(ride.paymentProcessingFeeUsd, expectedFare.paymentProcessingFeeUsd);
+  assert.equal(ride.netCompanyProfitUsd, expectedFare.netCompanyProfitUsd);
+  assert.equal(created.body.paymentReceipt.driverEarningsUsd, ride.driverEarningsUsd);
+
+  const workspace = await request(`/api/driver/workspace?countryCode=${countryCode}&cityId=${cityId}`);
+  assert.equal(workspace.body.openRequests[0].id, ride.id);
+  const accepted = await request(`/api/driver/rides/${ride.id}/accept`, 'POST');
+  assert.equal(accepted.body.ride.status, 'accepted');
+  assert.equal(accepted.body.ride.driverUid, 'synthetic-offline-driver');
+
+  const arrived = await request(`/api/driver/rides/${ride.id}/status`, 'POST', { status: 'arriving' });
+  assert.equal(arrived.body.ride.status, 'arriving');
+  const started = await request(`/api/driver/rides/${ride.id}/status`, 'POST', {
+    status: 'in_progress',
+    pickupPin: ride.pickupPin,
+  });
+  assert.equal(started.body.ride.status, 'in_progress');
+  const completed = await request(`/api/driver/rides/${ride.id}/status`, 'POST', { status: 'completed' });
+  assert.equal(completed.body.ride.status, 'completed');
+  assert.equal(completed.body.ride.paymentStatus, 'simulated');
+  assert.equal(completed.body.driver.isOnline, false);
+  assert.equal(completed.body.driver.availableBalanceUsd, 0);
+
+  const passengerHistory = await request('/api/passenger/rides');
+  const driverHistory = await request(`/api/driver/workspace?countryCode=${countryCode}&cityId=${cityId}`);
+  assert.equal(passengerHistory.body.rides[0].rideCode, ride.rideCode);
+  assert.equal(passengerHistory.body.rides[0].status, 'completed');
+  assert.equal(driverHistory.body.myTrips[0].rideCode, ride.rideCode);
+  assert.equal(driverHistory.body.myTrips[0].status, 'completed');
+  assert.equal((await request('/api/passenger/rewards')).body.balance, completed.body.ride.pointsEarned);
+
+  const payout = await request('/api/driver/payouts', 'POST', { amountUsd: 1 });
+  assert.equal(payout.status, 403);
+  assert.equal(payout.body.syntheticOnly, true);
+  assert.equal((await request('/api/driver/payouts')).body.availableBalanceUsd, 0);
 });
 
 test('declines and cancellations are terminal and cannot be accepted afterward', async () => {

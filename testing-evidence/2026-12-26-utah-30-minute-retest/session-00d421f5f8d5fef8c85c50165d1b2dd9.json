@@ -1,0 +1,22 @@
+{
+  "startedUtc": "2026-12-26T16:12:22.837Z",
+  "actionDeadlineUtc": "2026-12-26T16:37:22.837Z",
+  "hardDeadlineUtc": "2026-12-26T16:42:22.837Z",
+  "startedMonotonicNs": "4662469829600",
+  "actionDeadlineMonotonicNs": "6162469829600",
+  "hardDeadlineMonotonicNs": "6462469829600",
+  "actionDurationSeconds": 1500,
+  "cleanupReserveSeconds": 300,
+  "liveFirebaseAuthorization": false,
+  "sessionId": "00d421f5f8d5fef8c85c50165d1b2dd9",
+  "serial": "ZD222N3P6S",
+  "adbPath": "C:\\Users\\tebak\\AppData\\Local\\Android\\Sdk\\platform-tools\\adb.exe",
+  "approvedApkPath": "C:\\Users\\tebak\\OneDrive\\Desktop\\Tarawa_Ride_Test\\android-offline\\app\\build\\outputs\\apk\\debug\\app-debug.apk",
+  "approvedSha256": "18AF082F7C2284753E5F666CC4448B97002BAF33C1B8A8176CE6EF83D3FB65F2",
+  "approvedSizeBytes": 19748918,
+  "ownerApprovalReference": "operator authorization Utah 30-minute retest",
+  "evidenceDirectory": "C:\\Users\\tebak\\OneDrive\\Desktop\\Tarawa_Ride_Test\\testing-evidence\\2026-12-26-utah-30-minute-retest",
+  "packageId": "com.tarawaride.app.offline",
+  "launchComponent": "com.tarawaride.app.offline/.MainActivity",
+  "mockRunner": false
+}

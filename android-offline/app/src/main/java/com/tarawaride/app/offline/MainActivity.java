@@ -14,6 +14,7 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private int statusInsetTop;
+    private int navigationInsetBottom;
     private int injectionAttempts;
 
     @Override
@@ -23,11 +24,15 @@ public class MainActivity extends BridgeActivity {
 
         View content = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(content, (view, windowInsets) -> {
-            int inset = windowInsets.getInsets(
+            int insetTop = windowInsets.getInsets(
                 WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.displayCutout()
             ).top;
-            if (inset != statusInsetTop) {
-                statusInsetTop = inset;
+            int insetBottom = windowInsets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() | WindowInsetsCompat.Type.displayCutout()
+            ).bottom;
+            if (insetTop != statusInsetTop || insetBottom != navigationInsetBottom) {
+                statusInsetTop = insetTop;
+                navigationInsetBottom = insetBottom;
                 injectionAttempts = 0;
             }
             applyStatusInsetToWebView();
@@ -41,9 +46,13 @@ public class MainActivity extends BridgeActivity {
         WebView webView = bridge == null ? null : bridge.getWebView();
         if (webView == null) return;
 
-        String script = "(function(){if(document.readyState==='loading')return false;" +
+        float density = getResources().getDisplayMetrics().density;
+        int cssInsetTop = Math.round(Math.max(0, statusInsetTop) / (density > 0 ? density : 1f));
+        int cssInsetBottom = Math.round(Math.max(0, navigationInsetBottom) / (density > 0 ? density : 1f));
+        String script = "(function(){if(!document.documentElement||!document.getElementById('root'))return false;" +
             "document.documentElement.style.setProperty('--android-status-inset-top','" +
-            Math.max(0, statusInsetTop) + "px');return true;})()";
+            cssInsetTop + "px');document.documentElement.style.setProperty('--android-safe-area-inset-bottom','" +
+            cssInsetBottom + "px');return true;})()";
         webView.evaluateJavascript(script, result -> {
             if ("false".equals(result) && injectionAttempts++ < 20) {
                 mainHandler.postDelayed(this::applyStatusInsetToWebView, 100);

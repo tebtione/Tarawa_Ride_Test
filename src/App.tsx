@@ -758,6 +758,35 @@ function MeridianShell({
     { key: 'account' as const, label: 'Account', Icon: User },
   ];
 
+  useEffect(() => {
+    const main = document.querySelector('main');
+    if (!main) return;
+    let frame = 0;
+    const keepFocusedControlVisible = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement) || !main.contains(target)) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!target.isConnected) return;
+        const headerBottom = document.querySelector('header')?.getBoundingClientRect().bottom || 0;
+        const visualViewportBottom = window.visualViewport?.height ?? window.innerHeight;
+        const bounds = target.getBoundingClientRect();
+        if (bounds.top < headerBottom + 8 || bounds.bottom > visualViewportBottom - 8) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+        }
+      });
+    };
+    const handleFocusIn = (event: FocusEvent) => keepFocusedControlVisible(event.target);
+    const handleViewportResize = () => keepFocusedControlVisible(document.activeElement);
+    const visualViewport = window.visualViewport;
+    document.addEventListener('focusin', handleFocusIn);
+    visualViewport?.addEventListener('resize', handleViewportResize);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('focusin', handleFocusIn);
+      visualViewport?.removeEventListener('resize', handleViewportResize);
+    };
+  }, []);
+
   const mainContent = (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-20 md:pb-0 transition-colors">
       {/* Tier 2 Google Maps Demo Key Quota Banner */}
@@ -860,7 +889,7 @@ function MeridianShell({
                 onClick={signOut}
                 className="min-h-[38px] px-2 sm:px-4 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <span className="hidden sm:inline">
+                <span className="hidden lg:inline">
                   {profile?.fullName || firebaseUser.displayName || 'Account'} ·{' '}
                 </span>
                 {t(language, 'signOut')}
