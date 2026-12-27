@@ -5,7 +5,8 @@ import { and, eq } from 'drizzle-orm';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { verifyTrustedGoogleToken } from '../lib/firebaseTokenVerification.ts';
 import { db, isTransientDbError, withDbRetry } from '../db/index.ts';
-import { authSessionRevocations, googleIdentityLinks, users } from '../db/schema.ts';
+import { accountDeletionJobs, authSessionRevocations, googleIdentityLinks, users } from '../db/schema.ts';
+import { accountDeletionAccessAllowed } from '../lib/accountDeletionAccess.ts';
 
 export class DbUnavailableError extends Error {
   constructor(message = 'Database is starting up. Please try again in a moment.', cause?: unknown) {
@@ -185,6 +186,15 @@ export interface AuthRequest extends Request {
   authMethod?: 'google' | 'email' | 'phone';
 }
 
+export async function isCanonicalAccountAccessible(canonicalUid: string): Promise<boolean> {
+  return accountDeletionAccessAllowed(canonicalUid, (uid) => withDbRetry(() =>
+    db.select({ status: accountDeletionJobs.status })
+      .from(accountDeletionJobs)
+      .where(eq(accountDeletionJobs.canonicalUid, uid))
+      .limit(1)
+  ));
+}
+
 export async function revokeCanonicalAccountSessions(canonicalUid: string, revokedByUid: string, reason: string): Promise<void> {
   await withDbRetry(async () => {
     await db.transaction(async (tx) => {
@@ -250,6 +260,7 @@ export async function verifyAuthToken(token: string): Promise<{
         db.select().from(users).where(eq(users.uid, payload.uid)).limit(1)
       );
       if (!existing[0]) return null;
+      if (!await isCanonicalAccountAccessible(existing[0].uid)) return null;
       if ((payload.sessionVersion ?? 1) !== (existing[0].sessionVersion ?? 1)) return null;
       const revoked = await withDbRetry(() =>
         db.select({ sessionId: authSessionRevocations.sessionId })
@@ -288,6 +299,7 @@ export async function verifyAuthToken(token: string): Promise<{
     projectId
   );
   if (!dbUser) return null;
+  if (!await isCanonicalAccountAccessible(dbUser.uid)) return null;
   return {
     authMethod: 'google',
     user: decoded,

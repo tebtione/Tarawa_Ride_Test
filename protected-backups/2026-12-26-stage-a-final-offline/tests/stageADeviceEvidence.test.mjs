@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import test from 'node:test';
+import { boundedOutput, parseApkHash, parseConnectedDevices, parseHistoricalCleanupEvidence, parseNetworkEvidence, parsePackagePath, parsePackageUid, parseProcessInstance, parseProcessList, parseStrictEvidenceJson, parseWatchdogEvidence } from '../STAGE_A_DEVICE_EVIDENCE.mjs';
+
+const apkPath = '/data/app/~~mock/app.mock/base.apk';
+
+test('device enumeration accepts only complete unambiguous records', () => {
+  assert.deepEqual(parseConnectedDevices('List of devices attached\r\nMOCK\tdevice product:fixture\r\n\r\n'), [{ serial: 'MOCK', state: 'device' }]);
+  assert.deepEqual(parseConnectedDevices('List of devices attached\n'), []);
+  assert.equal(parseConnectedDevices('List of devices attached\nMOCK unauthorized\n')[0].state, 'unauthorized');
+  for (const output of ['', 'List of devices attached\nMOCK device\nMOCK offline\n', 'List of devices attached\nMOCK unknown\n', 'daemon started\nList of devices attached\n']) {
+    assert.throws(() => parseConnectedDevices(output));
+  }
+});
+
+test('package and APK parsers reject absent, duplicate and mismatched evidence', () => {
+  assert.equal(parsePackagePath(`package:${apkPath}\n`), apkPath);
+  assert.equal(parsePackageUid('package:com.tarawaride.app.offline uid:10001\n', 'com.tarawaride.app.offline'), 10001);
+  assert.equal(parseApkHash(`${'A'.repeat(64)}  ${apkPath}\n`, apkPath), 'A'.repeat(64));
+  assert.throws(() => parsePackagePath(''));
+  assert.throws(() => parsePackagePath(`package:${apkPath}`));
+  assert.throws(() => parsePackagePath(`package:${apkPath}\npackage:${apkPath}\n`));
+  assert.throws(() => parsePackagePath('package:/data/app/../unsafe/base.apk\n'));
+  assert.throws(() => parsePackageUid('package:com.tarawaride.app uid:10001\n', 'com.tarawaride.app.offline'));
+  assert.throws(() => parsePackageUid('package:com.tarawaride.app.offline uid:10001\npackage:com.tarawaride.app.offline uid:10001\n', 'com.tarawaride.app.offline'));
+  assert.throws(() => parseApkHash(`${'A'.repeat(64)}  /wrong\n`, apkPath));
+});
+
+test('raw output rejects oversized and malformed data', () => {
+  assert.throws(() => boundedOutput('x'.repeat(65537)));
+  assert.throws(() => boundedOutput('x\0y'));
+  assert.throws(() => boundedOutput('\uFFFD'));
+});
+
+test('process identity requires matching package UID, boot ID, start ticks and command line', () => {
+  const processes = parseProcessList('PID UID NAME\n1 0 init\n123 10001 com.tarawaride.app.offline\n');
+  assert.deepEqual(processes, [{ pid: 123, uid: 10001, cmdline: 'com.tarawaride.app.offline' }]);
+  const input = {
+    pid: 123,
+    packageUid: 10001,
+    bootId: '01234567-89ab-cdef-0123-456789abcdef\n',
+    stat: `123 (app) S ${Array(18).fill('0').join(' ')} 555\n`,
+    status: 'Name:\tapp\nUid:\t10001\t10001\t10001\t10001\n',
+    cmdline: 'com.tarawaride.app.offline\0',
+  };
+  assert.equal(parseProcessInstance(input).startTicks, '555');
+  assert.throws(() => parseProcessList('PID UID NAME\n'));
+  assert.throws(() => parseProcessList('PID UID NAME\n123 10001 com.tarawaride.app.offline\n123 10001 other\n'));
+  assert.throws(() => parseProcessInstance({ ...input, status: 'Uid:\t10002\t10002\t10002\t10002\n' }));
+  assert.throws(() => parseProcessInstance({ ...input, cmdline: 'other.package\0' }));
+  assert.throws(() => parseProcessInstance({ ...input, stat: '123 (app) S 0\n' }));
+});
+
+test('network isolation requires multiple complete and noncontradictory sources', () => {
+  const input = { airplane: '1\n', wifi: '0\n', mobile: '0\n', bluetooth: '0\n',
+    connectivity: 'Active default network: none\nNetwork Requests:\n', tethering: 'Tethered interfaces: []\n',
+    ipv4Routes: '', ipv6Routes: '', forwards: '', reverses: '', completenessAttested: true };
+  assert.equal(parseNetworkEvidence(input).classification, 'PASS');
+  assert.equal(parseNetworkEvidence({ ...input, ipv4Routes: 'default via 192.0.2.1\n' }).classification, 'FAIL');
+  assert.equal(parseNetworkEvidence({ ...input, wifi: '1\n' }).classification, 'FAIL');
+  assert.equal(parseNetworkEvidence({ ...input, connectivity: 'Active default network: 42\nNetwork Requests:\n' }).classification, 'FAIL');
+  assert.equal(parseNetworkEvidence({ ...input, connectivity: `${input.connectivity}  NetworkAgentInfo active\n` }).classification, 'FAIL');
+  assert.throws(() => parseNetworkEvidence({ ...input, connectivity: `${input.connectivity}Active default network: 42\n` }));
+  assert.throws(() => parseNetworkEvidence({ ...input, connectivity: 'Active default network: none\n' }));
+  assert.throws(() => parseNetworkEvidence({ ...input, completenessAttested: false }));
+  assert.throws(() => parseNetworkEvidence({ ...input, tethering: '' }));
+  assert.throws(() => parseNetworkEvidence({ ...input, mobile: 'null\n' }));
+});
+
+test('evidence JSON rejects duplicate keys, truncation and noncanonical ambiguity', () => {
+  assert.deepEqual(parseStrictEvidenceJson('{\n  "runId": "fixture",\n  "value": 1\n}\n'), { runId: 'fixture', value: 1 });
+  assert.throws(() => parseStrictEvidenceJson('{"value":1,"value":2}'));
+  assert.throws(() => parseStrictEvidenceJson('{"value":'));
+  assert.throws(() => parseStrictEvidenceJson('[]'));
+});
+
+test('watchdog records require matching process generation, fresh heartbeat, deadlines and cleanup', () => {
+  const expected = { runId: 'fixture-run', serial: 'MOCK', pid: 4321, instanceId: 'instance', startedMonotonicNs: '80000000000',
+    creationUtc: '2026-12-26T11:59:00Z', executableSha256: 'A'.repeat(64), commandLineSha256: 'B'.repeat(64) };
+  const common = { runId: expected.runId, sessionId: expected.runId, packageId: 'com.tarawaride.app.offline', watchdogPid: expected.pid,
+    deviceIdentity: { serial: expected.serial, verified: true },
+    processIdentity: { watchdog: { pid: expected.pid, runId: expected.runId, instanceId: expected.instanceId, startedMonotonicNs: expected.startedMonotonicNs } },
+    monotonicDeadlines: { startedMonotonicNs: '79000000000', actionDeadlineMonotonicNs: '130000000000', hardDeadlineMonotonicNs: '150000000000' } };
+  const readyText = JSON.stringify({ ...common, watchdogInstanceId: expected.instanceId, watchdogStartedMonotonicNs: expected.startedMonotonicNs });
+  const heartbeatText = JSON.stringify({ ...common, watchdogInstanceId: expected.instanceId, heartbeatMonotonicNs: '99000000000', heartbeatUtc: '2026-12-26T12:00:00Z' });
+  const stateText = JSON.stringify({ ...common, cleanupFinalOutcome: 'PASS', cleanupVerified: true, applicationProcessAbsent: true,
+    completionUtc: '2026-12-26T12:00:00Z', completionMonotonicNs: '98000000000' });
+  expected.evidenceSha256 = Object.fromEntries(Object.entries({ ready: readyText, heartbeat: heartbeatText, state: stateText }).map(([name, text]) => [name, createHash('sha256').update(text).digest('hex').toUpperCase()]));
+  const observation = { pid: expected.pid, creationUtc: expected.creationUtc, executableSha256: expected.executableSha256, commandLineSha256: expected.commandLineSha256, alive: true };
+  const input = { readyText, heartbeatText, stateText, observedBefore: observation, observedAfter: observation, expected, nowMonotonicNs: 100_000_000_000n };
+  assert.equal(parseWatchdogEvidence(input).classification, 'PASS');
+  assert.throws(() => parseWatchdogEvidence({ ...input, observedAfter: { ...observation, creationUtc: '2026-12-26T12:00:00Z' } }));
+  assert.throws(() => parseWatchdogEvidence({ ...input, heartbeatText: '{}' }));
+  assert.throws(() => parseWatchdogEvidence({ ...input, nowMonotonicNs: 105_000_000_000n }));
+  assert.throws(() => parseWatchdogEvidence({ ...input, stateText: '' }));
+});
+
+test('historical cleanup records do not prove present process termination', () => {
+  const stateText = JSON.stringify({ runId: 'old-run', packageId: 'com.tarawaride.app.offline',
+    deviceIdentity: { serial: 'MOCK', verified: true }, processIdentity: { watchdog: { pid: 4321, instanceId: 'old-instance' } },
+    cleanupFinalOutcome: 'PASS', cleanupVerified: true, applicationProcessAbsent: true, completionUtc: '2026-12-26T12:00:00Z', completionMonotonicNs: '123' });
+  const expected = { runId: 'old-run', serial: 'MOCK', pid: 4321, instanceId: 'old-instance',
+    stateSha256: createHash('sha256').update(stateText).digest('hex').toUpperCase() };
+  assert.deepEqual(parseHistoricalCleanupEvidence({ stateText, expected }), { cleanup: 'PASS', termination: 'INCONCLUSIVE' });
+  assert.throws(() => parseHistoricalCleanupEvidence({ stateText, expected: { ...expected, instanceId: 'reused-pid' } }));
+  assert.throws(() => parseHistoricalCleanupEvidence({ stateText: '{}', expected }));
+});

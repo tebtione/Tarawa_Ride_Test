@@ -1481,8 +1481,8 @@ export function DriverView({
                 Country / Region
               </label>
               <div className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 text-slate-950 dark:text-white flex items-center justify-between text-xs font-semibold">
-                <span>Kiribati (AUD)</span>
-                <span className="font-mono text-[11px] text-teal-700 dark:text-teal-400">KI · +686</span>
+                <span>{driverCountry.name} ({driverCountry.currencyCode})</span>
+                <span className="font-mono text-[11px] text-teal-700 dark:text-teal-400">{driverCountry.code} · {formCountrySpec.dialCode}</span>
               </div>
             </div>
 
@@ -2479,8 +2479,8 @@ export function DriverView({
               <div>
                 <label className="block text-[11px] font-medium text-slate-600 mb-1">Country / Region</label>
                 <div className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-slate-50 text-slate-900 flex items-center justify-between text-xs font-semibold">
-                  <span>Kiribati (AUD)</span>
-                  <span className="font-mono text-[11px] text-teal-700">KI · +686</span>
+                  <span>{driverCountry.name} ({driverCountry.currencyCode})</span>
+                  <span className="font-mono text-[11px] text-teal-700">{driverCountry.code} · {formCountrySpec.dialCode}</span>
                 </div>
               </div>
 

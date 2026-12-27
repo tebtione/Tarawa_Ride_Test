@@ -5,9 +5,12 @@ import {
   findSyntheticCity,
   isSyntheticLocationInArea,
   OFFLINE_SYNTHETIC_CATEGORIES,
+  OFFLINE_SYNTHETIC_CITIES,
+  OFFLINE_SYNTHETIC_COUNTRIES,
   OFFLINE_SYNTHETIC_PLACES,
   resolveSyntheticGps,
 } from '../src/data/offlineSyntheticCatalog.ts';
+import { COUNTRY_FORMATS } from '../src/lib/countryFormats.ts';
 import { calculateFareBreakdown, haversineKm } from '../src/lib/pricing.ts';
 
 function createTestApi() {
@@ -35,6 +38,25 @@ async function setDriverOnline(request, countryCode = 'KI', cityId = 1) {
   const gps = resolveSyntheticGps(city, 'driver');
   return request('/api/driver/availability', 'PATCH', { isOnline: true, ...gps });
 }
+
+test('canonical country configuration keeps names currencies dial codes and cities compatible', () => {
+  const kiribati = OFFLINE_SYNTHETIC_COUNTRIES.find((country) => country.code === 'KI');
+  const unitedStates = OFFLINE_SYNTHETIC_COUNTRIES.find((country) => country.code === 'US');
+
+  assert.deepEqual(
+    { name: kiribati?.name, currencyCode: kiribati?.currencyCode, dialCode: COUNTRY_FORMATS.KI.dialCode },
+    { name: 'Kiribati', currencyCode: 'AUD', dialCode: '+686' }
+  );
+  assert.deepEqual(
+    { name: unitedStates?.name, currencyCode: unitedStates?.currencyCode, dialCode: COUNTRY_FORMATS.US.dialCode },
+    { name: 'United States', currencyCode: 'USD', dialCode: '+1' }
+  );
+  assert.ok(OFFLINE_SYNTHETIC_CITIES.some((city) => city.countryCode === 'KI' && city.name === 'South Tarawa'));
+  assert.ok(OFFLINE_SYNTHETIC_CITIES.some((city) => city.countryCode === 'US' && city.name === 'Utah County'));
+  assert.equal(OFFLINE_SYNTHETIC_CITIES.some((city) => city.countryCode === 'US' && city.name === 'South Tarawa'), false);
+  assert.equal(findSyntheticCity('US', 1), undefined);
+  assert.equal(findSyntheticCity('KI', 103), undefined);
+});
 
 async function requestRide(request, countryCode = 'KI', cityId = 1) {
   const city = findSyntheticCity(countryCode, cityId);

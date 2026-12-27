@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createFixtureReadOnlyTransport, createLiveReadOnlyTransport, isLiveReadOnlyTransport, readOnlyArguments } from '../STAGE_A_READ_ONLY_TRANSPORT.mjs';
+import { createLiveWindowsWatchdogInspector } from '../STAGE_A_WINDOWS_WATCHDOG.mjs';
+import { runLiveReadOnlyVerification } from '../STAGE_A_FIXTURE_INTEGRATION.mjs';
+
+const start = new Date('2026-12-26T12:00:00.000Z');
+const approval = {
+  readOnly: true,
+  reference: 'fixture-reference',
+  serial: 'MOCK-ONLY',
+  model: 'fixture model with spaces',
+  buildFingerprint: 'fixture/product:one',
+  startsAt: '2026-12-26T11:59:00Z',
+  expiresAt: '2026-12-26T12:04:00Z',
+};
+
+function fixture(replacements = {}) {
+  const calls = [];
+  const outputs = [
+    'List of devices attached\nMOCK-ONLY device product:fixture\n',
+    `${approval.model}\n`,
+    `${approval.buildFingerprint}\n`,
+    'package:/data/app/fixture/base.apk\n',
+  ];
+  let time = 10_000_000_000n;
+  const transport = createFixtureReadOnlyTransport({
+    approval,
+    durationSeconds: 30,
+    utcNow: () => start,
+    monotonicNow: () => time,
+    executor: async (executable, args, timeoutMs) => {
+      calls.push({ executable, args: [...args], timeoutMs });
+      const step = calls.length - 1;
+      return { status: 0, stdout: outputs[step], stderr: '', ...replacements[step] };
+    },
+  });
+  return { transport, calls, setTime: (value) => { time = value; } };
+}
+
+async function select(transport) {
+  await transport.query('devices');
+  await transport.query('model');
+  await transport.query('fingerprint');
+}
+
+test('fixture executor receives exact fixed argument boundaries and bounded timeouts', async () => {
+  const { transport, calls } = fixture();
+  await select(transport);
+  await transport.query('syntheticPackage', undefined, 1200);
+  assert.deepEqual(calls.map((call) => call.args), [
+    ['devices', '-l'],
+    ['-s', 'MOCK-ONLY', 'shell', 'getprop', 'ro.product.model'],
+    ['-s', 'MOCK-ONLY', 'shell', 'getprop', 'ro.build.fingerprint'],
+    ['-s', 'MOCK-ONLY', 'shell', 'pm', 'path', 'com.tarawaride.app.offline'],
+  ]);
+  assert.equal(calls[3].timeoutMs, 1200);
+  assert.ok(calls.every((call) => call.executable === 'fixture-only'));
+});
+
+test('real transport is disabled without fresh explicit activation', async () => {
+  await assert.rejects(createLiveReadOnlyTransport(), /disabled/);
+  await assert.rejects(createLiveReadOnlyTransport({ enabled: true, approval: { ...approval, readOnly: false }, executable: 'fixture-only', executableSha256: 'A'.repeat(64) }));
+  await assert.rejects(createLiveReadOnlyTransport({ enabled: true, approval, executable: 'fixture-only', executableSha256: 'A'.repeat(64) }), /scoped live approval/);
+  assert.throws(() => createFixtureReadOnlyTransport({ approval, durationSeconds: 30, utcNow: () => start, monotonicNow: () => 1n }));
+  await assert.rejects(createLiveWindowsWatchdogInspector(), /disabled/);
+});
+
+test('live activation validates a pinned inert fixture file without executing it', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'stage-a inert (fixture)-'));
+  try {
+    const executable = join(directory, process.platform === 'win32' ? 'adb.exe' : 'adb');
+    const contents = 'synthetic non-executable fixture';
+    await writeFile(executable, contents, { flag: 'wx' });
+    const hash = createHash('sha256').update(contents).digest('hex').toUpperCase();
+    const time = Date.now();
+    const consent = { ...approval, startsAt: new Date(time - 1000).toISOString(), expiresAt: new Date(time + 60000).toISOString(),
+      liveTransport: true, authorizer: 'fixture-authorizer', authorizedQueries: ['devices'], executableSha256: hash };
+    await assert.rejects(createLiveReadOnlyTransport({ enabled: true, approval: consent, executable, executableSha256: '0'.repeat(64) }));
+    const transport = await createLiveReadOnlyTransport({ enabled: true, approval: consent, executable, executableSha256: hash });
+    assert.equal(isLiveReadOnlyTransport(transport), true);
+    assert.equal(Object.isFrozen(transport.session.approval.authorizedQueries), true);
+    await assert.rejects(transport.query('force-stop'), /not covered/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('unapproved queries, shell injection and invalid PIDs never reach an executor', async () => {
+  const { transport, calls } = fixture();
+  await select(transport);
+  assert.throws(() => readOnlyArguments(transport.session, 'force-stop'));
+  assert.throws(() => readOnlyArguments(transport.session, 'processStat', '1; id'));
+  assert.throws(() => readOnlyArguments({ approval: { serial: '-d' } }, 'model'));
+  assert.throws(() => readOnlyArguments(transport.session, 'installedApk', '/data/app/x;id/base.apk'));
+  assert.throws(() => readOnlyArguments(transport.session, 'installedApk', '/data/app/path with spaces/base.apk'));
+  await assert.rejects(transport.query('force-stop'));
+  assert.equal(calls.length, 3);
+  await assert.rejects(transport.query('model'));
+});
+
+test('multiple, unauthorized, or wrong devices are rejected before identity queries', async () => {
+  for (const output of [
+    'List of devices attached\nMOCK-ONLY device\nOTHER device\n',
+    'List of devices attached\nMOCK-ONLY unauthorized\n',
+    'List of devices attached\nOTHER device\n',
+    'List of devices attached\n',
+  ]) {
+    const { transport, calls } = fixture({ 0: { stdout: output } });
+    await assert.rejects(transport.query('devices'));
+    assert.equal(calls.length, 1);
+    await assert.rejects(transport.query('model'));
+  }
+});
+
+test('malformed, oversized, failed and timed-out output fails closed', async () => {
+  for (const response of [{ stdout: 'x'.repeat(65537) }, { stdout: Buffer.from([255]) }, { status: 1 }, { stderr: 'unexpected diagnostic' }]) {
+    const { transport, calls } = fixture({ 0: response });
+    await assert.rejects(transport.query('devices'));
+    assert.equal(calls.length, 1);
+  }
+  const transport = createFixtureReadOnlyTransport({ approval, durationSeconds: 30, utcNow: () => start, monotonicNow: () => 10n, executor: async () => new Promise(() => {}) });
+  await assert.rejects(transport.query('devices', undefined, 5));
+});
+
+test('monotonic expiry prevents an executor call', async () => {
+  const { transport, calls, setTime } = fixture();
+  setTime(40_000_000_000n);
+  await assert.rejects(transport.query('devices'));
+  assert.equal(calls.length, 0);
+});
+
+test('concurrent queries close the transport and cannot authorize a later call', async () => {
+  let release;
+  let count = 0;
+  const executor = () => {
+    count++;
+    return new Promise((resolvePromise) => { release = resolvePromise; });
+  };
+  const transport = createFixtureReadOnlyTransport({ approval, durationSeconds: 30, utcNow: () => start, monotonicNow: () => 10n, executor });
+  const pending = transport.query('devices');
+  await Promise.resolve();
+  await assert.rejects(transport.query('devices'));
+  await assert.rejects(transport.query('devices'));
+  release({ status: 0, stdout: 'List of devices attached\nMOCK-ONLY device\n', stderr: '' });
+  await assert.rejects(pending);
+  assert.equal(count, 1);
+});
+
+test('unvalidated live profile returns INCONCLUSIVE before invoking the inert adapter', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'stage-a gated fixture-'));
+  try {
+    const executable = join(directory, 'adb.exe');
+    const contents = 'synthetic non-executable fixture';
+    await writeFile(executable, contents, { flag: 'wx' });
+    const hash = createHash('sha256').update(contents).digest('hex').toUpperCase();
+    const powershellPath = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const powershellHash = createHash('sha256').update(await readFile(powershellPath)).digest('hex').toUpperCase();
+    const time = Date.now();
+    const consent = { ...approval, startsAt: new Date(time - 1000).toISOString(), expiresAt: new Date(time + 60000).toISOString(),
+      liveTransport: true, localWatchdog: true, authorizer: 'fixture-authorizer', authorizedQueries: ['devices', 'localWatchdog'],
+      executableSha256: hash, powershellSha256: powershellHash, watchdog: { pid: 123, runId: 'a'.repeat(32), evidenceDirectory: directory } };
+    const transport = await createLiveReadOnlyTransport({ enabled: true, approval: consent, executable, executableSha256: hash });
+    const inspector = await createLiveWindowsWatchdogInspector({ enabled: true, transport, powershellPath, powershellSha256: powershellHash });
+    const result = await runLiveReadOnlyVerification({ transport, inspector });
+    assert.equal(result.classification, 'INCONCLUSIVE');
+    assert.equal(result.simulationOnly, false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -907,7 +907,7 @@ export function AccountView({
                 </label>
                 <div className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 text-xs font-semibold text-slate-900 dark:text-white flex items-center justify-between">
                   <span>{selectedCountry.name} ({selectedCountry.currencyCode})</span>
-                  <span className="text-[11px] font-mono text-teal-700 dark:text-teal-400">KI · +686</span>
+                  <span className="text-[11px] font-mono text-teal-700 dark:text-teal-400">{selectedCountry.code} · {countryFormat.dialCode}</span>
                 </div>
               </div>
 

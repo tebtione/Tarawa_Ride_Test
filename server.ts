@@ -13,6 +13,7 @@ import { db } from './src/db/index.ts';
 import { canRunRehearsalStartup } from './src/lib/startupIsolation.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { canChangeUserRole } from './src/lib/authorization.ts';
+import { accountDeletionDeliveryAllowed } from './src/lib/accountDeletionAccess.ts';
 import { provisionGooglePassenger, registerCanonicalUser, updateCanonicalProfile } from './src/lib/accountRegistration.ts';
 import { verifyTrustedGoogleToken } from './src/lib/firebaseTokenVerification.ts';
 import { approveIdentityMapping, requestIdentityMapping } from './src/lib/identityMappingTransactions.ts';
@@ -50,6 +51,7 @@ import {
   createRateLimiter,
   enforceCookieCsrf,
   hashPassword,
+  isCanonicalAccountAccessible,
   isSessionSecretConfigured,
   parseCookieValue,
   requireAdmin,
@@ -191,6 +193,8 @@ interface WsClient {
   lastLocationHeartbeatAt?: number;
   cityId?: number;
   countryCode?: string;
+  deliveryTail?: Promise<void>;
+  pendingDeliveries?: number;
 }
 
 const wsClients = new Set<WsClient>();
@@ -245,11 +249,36 @@ async function expireStaleDrivers() {
 function broadcastEvent(event: string, payload: unknown, filter?: (c: WsClient) => boolean) {
   const message = JSON.stringify({ event, payload, timestamp: Date.now() });
   for (const client of wsClients) {
-    if (client.ws.readyState === WebSocket.OPEN) {
-      if (!filter || filter(client)) {
-        client.ws.send(message);
-      }
+    if (client.ws.readyState !== WebSocket.OPEN || (filter && !filter(client))) continue;
+    if (!client.isAuthenticated) {
+      client.ws.send(message);
+      continue;
     }
+    client.pendingDeliveries = (client.pendingDeliveries || 0) + 1;
+    if (client.pendingDeliveries > 100) {
+      client.ws.close(1013, 'Delivery unavailable');
+      continue;
+    }
+    const deliver = async () => {
+      try {
+        const allowed = await accountDeletionDeliveryAllowed(client, isCanonicalAccountAccessible);
+        if (!allowed) {
+          client.isAuthenticated = false;
+          client.uid = undefined;
+          client.role = undefined;
+          client.isAvailableDriver = false;
+          client.ws.close(1008, 'Account access unavailable');
+          return;
+        }
+        if (client.ws.readyState === WebSocket.OPEN && (!filter || filter(client))) client.ws.send(message);
+      } finally {
+        client.pendingDeliveries = Math.max(0, (client.pendingDeliveries || 1) - 1);
+      }
+    };
+    client.deliveryTail = (client.deliveryTail || Promise.resolve()).then(deliver).catch(() => {
+      client.isAuthenticated = false;
+      client.ws.close(1011, 'Delivery unavailable');
+    });
   }
 }
 
@@ -1416,6 +1445,7 @@ async function buildCustomAuthPayload(
   dbUser: typeof users.$inferSelect,
   authMethod: 'email' | 'phone'
 ) {
+  if (!await isCanonicalAccountAccessible(dbUser.uid)) throw new Error('Account access is unavailable.');
   const driverRows = await db
     .select()
     .from(drivers)
@@ -2036,6 +2066,11 @@ app.delete('/api/me', requireAuth, async (req: AuthRequest, res) => {
       return res.status(400).json({
         error: 'Please type DELETE to confirm permanent account deletion.',
       });
+    }
+
+    const providerCleanupImplemented: boolean = false;
+    if (!providerCleanupImplemented) {
+      return res.status(503).json({ error: 'Account deletion is temporarily unavailable while secure cleanup is being completed.' });
     }
 
     const dbUser = req.dbUser!;
