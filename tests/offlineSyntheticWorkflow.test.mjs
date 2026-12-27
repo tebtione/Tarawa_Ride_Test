@@ -11,7 +11,7 @@ import {
   resolveSyntheticGps,
 } from '../src/data/offlineSyntheticCatalog.ts';
 import { COUNTRY_FORMATS } from '../src/lib/countryFormats.ts';
-import { calculateFareBreakdown, haversineKm } from '../src/lib/pricing.ts';
+import { calculateFareBreakdown, formatRideFare, haversineKm } from '../src/lib/pricing.ts';
 
 function createTestApi() {
   const values = new Map();
@@ -56,6 +56,19 @@ test('canonical country configuration keeps names currencies dial codes and citi
   assert.equal(OFFLINE_SYNTHETIC_CITIES.some((city) => city.countryCode === 'US' && city.name === 'South Tarawa'), false);
   assert.equal(findSyntheticCity('US', 1), undefined);
   assert.equal(findSyntheticCity('KI', 103), undefined);
+});
+
+test('historical ride fares keep their original currency after the passenger changes countries', () => {
+  const kiribati = OFFLINE_SYNTHETIC_COUNTRIES.find((country) => country.code === 'KI');
+  const unitedStates = OFFLINE_SYNTHETIC_COUNTRIES.find((country) => country.code === 'US');
+  assert.ok(kiribati && unitedStates);
+
+  assert.equal(formatRideFare({
+    countryCode: 'US', currencyCode: 'USD', exchangeRate: 1, grossFareUsd: 9.8,
+  }, OFFLINE_SYNTHETIC_COUNTRIES, kiribati), '$9.80');
+  assert.equal(formatRideFare({
+    countryCode: 'KI', currencyCode: 'AUD', exchangeRate: 1.54, grossFareUsd: 9.05,
+  }, OFFLINE_SYNTHETIC_COUNTRIES, unitedStates), 'A$13.94');
 });
 
 async function requestRide(request, countryCode = 'KI', cityId = 1) {

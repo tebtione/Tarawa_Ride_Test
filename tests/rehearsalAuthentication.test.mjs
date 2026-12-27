@@ -1,26 +1,41 @@
-import 'dotenv/config';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
+import { assertSyntheticDatabaseTarget } from '../src/lib/databaseIsolation.ts';
 
 const rehearsalEnabled = process.env.RUN_REHEARSAL_AUTH_TESTS === '1';
-const credentialPath = 'C:\\TarawaRehearsal\\work\\rehearsal_operator.pw';
 let operatorPassword;
 let db;
 let provisionGooglePassenger;
 let requestIdentityMapping;
 let approveIdentityMapping;
 
+function parseSyntheticRehearsalUrl() {
+  const rawUrl = (process.env.REHEARSAL_TEST_DATABASE_URL || '').trim();
+  if (!rawUrl) throw new Error('REHEARSAL_TEST_DATABASE_URL is required when rehearsal tests are enabled.');
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new Error('REHEARSAL_TEST_DATABASE_URL is invalid.');
+  }
+  const validated = assertSyntheticDatabaseTarget({
+    ...process.env,
+    DATABASE_URL: rawUrl,
+    TARAWA_ISOLATED_DATABASE_URL: rawUrl,
+  });
+  if (validated.database !== 'tarawa_ride_rehearsal_test' || validated.username !== 'tarawa_synthetic_operator') {
+    throw new Error('Rehearsal tests require the dedicated synthetic rehearsal database.');
+  }
+  return url;
+}
+
 async function initializeRehearsal() {
   if (!rehearsalEnabled) return;
-  try {
-    operatorPassword = (await readFile(credentialPath, 'utf8')).trim();
-  } catch (error) {
-    throw new Error(`Rehearsal credential unavailable in this execution context: ${error.code || 'UNKNOWN'}`);
-  }
-  if (!operatorPassword) throw new Error('Rehearsal credential is empty');
-  process.env.DATABASE_URL = `postgresql://rehearsal_operator:${encodeURIComponent(operatorPassword)}@127.0.0.1:5433/tarawa_ride_rehearsal_test`;
+  const url = parseSyntheticRehearsalUrl();
+  operatorPassword = decodeURIComponent(url.password);
+  process.env.DATABASE_URL = url.toString();
+  process.env.TARAWA_ISOLATED_DATABASE_URL = url.toString();
   process.env.NODE_ENV = 'production';
   process.env.ENABLE_UTAH_TEST_AREA = 'false';
   delete process.env.SQL_HOST;
@@ -36,9 +51,9 @@ async function initializeRehearsal() {
 async function queryRehearsal(sql, args = []) {
   const client = new pg.Client({
     host: '127.0.0.1',
-    port: 5433,
+    port: Number(process.env.TARAWA_DATABASE_PORT),
     database: 'tarawa_ride_rehearsal_test',
-    user: 'rehearsal_operator',
+    user: 'tarawa_synthetic_operator',
     password: operatorPassword,
   });
   await client.connect();

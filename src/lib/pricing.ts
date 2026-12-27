@@ -1,3 +1,5 @@
+import type { CountryConfig, RideRecord } from '../types/domain.ts';
+
 export interface FareRuleInput {
   baseFareUsd: number;
   perKmUsd: number;
@@ -139,6 +141,23 @@ export function formatMoney(
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+export function formatRideFare(
+  ride: Pick<RideRecord, 'countryCode' | 'currencyCode' | 'exchangeRate' | 'grossFareUsd'>,
+  countries: CountryConfig[],
+  fallbackCountry: CountryConfig
+): string {
+  const rideCountry = countries.find(
+    (country) => country.code === ride.countryCode && country.currencyCode === ride.currencyCode
+  ) || countries.find((country) => country.currencyCode === ride.currencyCode);
+  const currencyCode = ride.currencyCode || rideCountry?.currencyCode || fallbackCountry.currencyCode;
+  const currencySymbol = rideCountry?.currencySymbol || (currencyCode === 'USD' ? '$' : currencyCode);
+  const exchangeRate = Number.isFinite(ride.exchangeRate) && ride.exchangeRate > 0
+    ? ride.exchangeRate
+    : rideCountry?.exchangeRateToUsd || fallbackCountry.exchangeRateToUsd;
+
+  return formatMoney(ride.grossFareUsd, currencyCode, currencySymbol, exchangeRate);
 }
 
 function round2(val: number): number {

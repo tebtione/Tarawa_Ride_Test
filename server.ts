@@ -4,16 +4,18 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import dotenv from 'dotenv';
+import { initializeDatabaseEnvironment } from './src/lib/databaseIsolation.ts';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { and, desc, eq, gte, ilike, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
-import { db } from './src/db/index.ts';
+import { db, getAccountDeletionLockPool, postgresPool } from './src/db/index.ts';
 import { canRunRehearsalStartup } from './src/lib/startupIsolation.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { canChangeUserRole } from './src/lib/authorization.ts';
 import { accountDeletionDeliveryAllowed } from './src/lib/accountDeletionAccess.ts';
+import { acquireAccountDeletionLock } from './src/lib/accountDeletionLock.ts';
+import { beginAccountDeletion, getAccountDeletionEncryptionKey } from './src/lib/accountDeletionWorkflow.ts';
 import { provisionGooglePassenger, registerCanonicalUser, updateCanonicalProfile } from './src/lib/accountRegistration.ts';
 import { verifyTrustedGoogleToken } from './src/lib/firebaseTokenVerification.ts';
 import { approveIdentityMapping, requestIdentityMapping } from './src/lib/identityMappingTransactions.ts';
@@ -97,7 +99,7 @@ import {
   validatePlateForCountry,
 } from './src/lib/countryFormats.ts';
 
-dotenv.config();
+initializeDatabaseEnvironment();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -260,7 +262,9 @@ function broadcastEvent(event: string, payload: unknown, filter?: (c: WsClient) 
       continue;
     }
     const deliver = async () => {
+      let releaseLease: (() => Promise<void>) | undefined;
       try {
+        releaseLease = await acquireAccountDeletionLock(getAccountDeletionLockPool(), client.uid || '', 'shared');
         const allowed = await accountDeletionDeliveryAllowed(client, isCanonicalAccountAccessible);
         if (!allowed) {
           client.isAuthenticated = false;
@@ -272,6 +276,7 @@ function broadcastEvent(event: string, payload: unknown, filter?: (c: WsClient) 
         }
         if (client.ws.readyState === WebSocket.OPEN && (!filter || filter(client))) client.ws.send(message);
       } finally {
+        await releaseLease?.().catch(() => {});
         client.pendingDeliveries = Math.max(0, (client.pendingDeliveries || 1) - 1);
       }
     };
@@ -2068,154 +2073,40 @@ app.delete('/api/me', requireAuth, async (req: AuthRequest, res) => {
       });
     }
 
-    const providerCleanupImplemented: boolean = false;
-    if (!providerCleanupImplemented) {
+    const liveDeletionEnabled: boolean = false;
+    if (!liveDeletionEnabled) {
       return res.status(503).json({ error: 'Account deletion is temporarily unavailable while secure cleanup is being completed.' });
     }
 
-    const dbUser = req.dbUser!;
-    const [approvalAudit] = await db
-    .select({ id: identityApprovalAudit.id })
-    .from(identityApprovalAudit)
-    .where(eq(identityApprovalAudit.canonicalUid, dbUser.uid))
-    .limit(1);
-  if (approvalAudit) {
-    return res.status(409).json({
-      error: 'This identity has approval history and requires a separately reviewed retention-safe deletion procedure.',
-    });
-  }
-
-  const identities = await db
-    .select({ firebaseProjectId: googleIdentityLinks.firebaseProjectId, firebaseUid: googleIdentityLinks.firebaseUid })
-    .from(googleIdentityLinks)
-    .where(eq(googleIdentityLinks.canonicalUid, dbUser.uid));
-  const currentProjectId = adminAuth.app.options.projectId;
-  const externalIdentity = identities.find((identity) => identity.firebaseProjectId !== currentProjectId);
-  if (externalIdentity) {
-    return res.status(409).json({
-      error: 'This account has identities in another Firebase project and requires a separately reviewed cross-project deletion procedure.',
-    });
-  }
-
-  const uid = dbUser.uid;
-    const userId = dbUser.id;
-    const anonymizedUid = `deleted_${crypto
-      .createHash('sha256')
-      .update(uid)
-      .digest('hex')
-      .slice(0, 12)}`;
-
-    let removedDriver = false;
-
-    await db.transaction(async (tx) => {
-      const [deletionJob] = await tx.insert(accountDeletionJobs).values({
-        canonicalUid: uid,
-        requestedByUid: uid,
-        status: 'pending',
-      }).returning();
-      for (const identity of identities) {
-        await tx.insert(accountDeletionIdentityOutbox).values({
-          jobId: deletionJob.id,
-          firebaseProjectId: identity.firebaseProjectId,
-          firebaseUidFingerprint: crypto.createHash('sha256').update(identity.firebaseUid).digest('hex'),
-          action: 'delete',
-          status: 'pending',
-        });
-      }
-      const ownedDrivers = await tx
-        .select({ id: drivers.id })
-        .from(drivers)
-        .where(or(eq(drivers.uid, uid), eq(drivers.userId, userId)));
-      const ownedDriverIds = ownedDrivers.map((d) => d.id);
-      removedDriver = ownedDriverIds.length > 0;
-
-      if (ownedDriverIds.length > 0) {
-        await tx
-          .delete(driverDocuments)
-          .where(
-            or(
-              eq(driverDocuments.driverUid, uid),
-              inArray(driverDocuments.driverId, ownedDriverIds)
-            )
-          );
-      } else {
-        await tx.delete(driverDocuments).where(eq(driverDocuments.driverUid, uid));
-      }
-
-      await tx.delete(drivers).where(or(eq(drivers.uid, uid), eq(drivers.userId, userId)));
-      await tx.delete(passengerDocuments).where(eq(passengerDocuments.userUid, uid));
-      await tx.delete(passengerPaymentMethods).where(eq(passengerPaymentMethods.userUid, uid));
-      await tx.delete(rewardTransactions).where(eq(rewardTransactions.userUid, uid));
-      await tx.delete(payoutRequests).where(eq(payoutRequests.driverUid, uid));
-      await tx.delete(safetyIncidents).where(eq(safetyIncidents.reporterUid, uid));
-      await tx.delete(rideMessages).where(eq(rideMessages.senderUid, uid));
-
-      // Cancel unaccepted open requests created by this passenger and anonymize trip history
-      await tx
-        .update(rides)
-        .set({
-          status: 'cancelled',
-          passengerUid: anonymizedUid,
-          passengerName: 'Deleted Passenger',
-        })
-        .where(and(eq(rides.passengerUid, uid), eq(rides.status, 'requested')));
-
-      await tx
-        .update(rides)
-        .set({
-          passengerUid: anonymizedUid,
-          passengerName: 'Deleted Passenger',
-        })
-        .where(eq(rides.passengerUid, uid));
-
-      await tx
-        .update(rides)
-        .set({
-          driverUid: null,
-          driverName: 'Deleted Driver',
-        })
-        .where(eq(rides.driverUid, uid));
-
-      await tx.delete(googleIdentityLinks).where(eq(googleIdentityLinks.canonicalUid, uid));
-      await tx.delete(userCredentials).where(eq(userCredentials.userUid, uid));
-      await tx
-        .update(users)
-        .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
-        .where(eq(users.uid, uid));
-      await tx.delete(users).where(eq(users.uid, uid));
-      await tx
-        .update(accountDeletionJobs)
-        .set({ status: 'completed', completedAt: new Date(), updatedAt: new Date() })
-        .where(eq(accountDeletionJobs.id, deletionJob.id));
-      await tx
-        .update(accountDeletionIdentityOutbox)
-        .set({ status: 'completed', updatedAt: new Date() })
-        .where(eq(accountDeletionIdentityOutbox.jobId, deletionJob.id));
-    });
-
-    if (req.authMethod === 'google') {
-      try {
-        const firebaseUid = ('uid' in req.user!) ? String(req.user.uid || '') : '';
-        if (!firebaseUid) throw new Error('Missing verified Firebase UID');
-        await adminAuth.revokeRefreshTokens(firebaseUid);
-        await adminAuth.deleteUser(firebaseUid);
-      } catch (firebaseErr) {
-        console.warn('Firebase Auth deleteUser skipped or already removed:', firebaseErr);
-      }
-    }
-
+    const identity = req.user!;
+    const authenticatedAtMs = req.authMethod === 'google'
+      ? Number(('auth_time' in identity) ? identity.auth_time : NaN) * 1000
+      : Number(('issuedAt' in identity) ? identity.issuedAt : NaN);
+    const isGoogle = req.authMethod === 'google';
+    const result = await beginAccountDeletion(postgresPool, {
+      requesterUid: req.dbUser!.uid,
+      authenticatedUid: req.dbUser!.uid,
+      authenticatedAtMs,
+      authMethod: req.authMethod!,
+      sessionId: ('sessionId' in identity) ? identity.sessionId : undefined,
+      idempotencyKey: String(req.headers['idempotency-key'] || ''),
+      encryptionKey: getAccountDeletionEncryptionKey(),
+      ...(isGoogle ? {
+        firebaseProjectId: adminAuth.app.options.projectId,
+        firebaseUid: ('uid' in identity) ? String(identity.uid) : undefined,
+      } : {}),
+    }, { lockPool: getAccountDeletionLockPool() });
     clearSessionCookie(res, req);
-
-    if (removedDriver) {
-      broadcastEvent('driver:location', { uid, isOnline: false }, (c) => c.isAuthenticated);
-      broadcastEvent('catalog:updated', { reason: 'driver_deleted' });
-    }
-
-    return res.json({ ok: true, deleted: true });
+    return res.status(202).json({ ok: true, requestId: result.requestId, status: result.status });
   } catch (error) {
-    console.error('Account deletion failed:', error);
+    const message = error instanceof Error ? error.message : '';
+    if (/ownership|not eligible/i.test(message)) return res.status(403).json({ error: 'Account deletion is not authorized.' });
+    if (/recent authentication/i.test(message)) return res.status(401).json({ error: 'Please re-authenticate before deleting your account.' });
+    if (/retention review|active rides|financial records/i.test(message)) return res.status(409).json({ error: 'This account requires a retention-safe deletion review.' });
+    if (/idempotency key/i.test(message)) return res.status(400).json({ error: 'A valid deletion request identifier is required.' });
+    console.error('Account deletion workflow could not persist a request.');
     return res.status(500).json({
-      error: 'Unable to delete your account right now. Please try again.',
+      error: 'Unable to start secure account deletion right now. Please try again.',
     });
   }
 });

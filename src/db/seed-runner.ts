@@ -1,11 +1,13 @@
 
-import 'dotenv/config';
 import { ensureSeeded } from './seed.ts';
 import { createPool } from './index.ts';
 import {
   getDedicatedDevelopmentTestDatabaseUrl,
   isUtahTestAreaEnabled,
 } from '../lib/developmentTestArea.ts';
+import { initializeDatabaseEnvironment } from '../lib/databaseIsolation.ts';
+
+const isolatedDatabase = initializeDatabaseEnvironment();
 
 async function main() {
   const pool = createPool();
@@ -16,9 +18,9 @@ async function main() {
     );
 
     const database = result.rows[0].database;
-    const expectedDatabase = isUtahTestAreaEnabled()
+    const expectedDatabase = isolatedDatabase?.database || (isUtahTestAreaEnabled()
       ? decodeURIComponent(new URL(getDedicatedDevelopmentTestDatabaseUrl()).pathname.replace(/^\/+/, ''))
-      : 'tarawa_ride_test';
+      : 'tarawa_ride_test');
 
     console.log('Connected database:', database);
 

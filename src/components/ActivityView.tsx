@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { formatMoney } from '../lib/pricing.ts';
+import { formatMoney, formatRideFare } from '../lib/pricing.ts';
 import {
   CountryConfig,
   RewardsSummary,
@@ -25,6 +25,7 @@ export type ActivitySubTab = 'trips' | 'rewards';
 interface ActivityViewProps {
   activeTab: ActivitySubTab;
   onChangeTab: (tab: ActivitySubTab) => void;
+  countries: CountryConfig[];
   selectedCountry: CountryConfig;
   wsEvents: { event: string; payload: unknown; timestamp: number } | null;
   onGoHome: (mode?: 'passenger' | 'driver') => void;
@@ -54,6 +55,7 @@ function getProgressWidthClass(pct: number): string {
 export function ActivityView({
   activeTab,
   onChangeTab,
+  countries,
   selectedCountry,
   wsEvents,
   onGoHome,
@@ -380,12 +382,7 @@ export function ActivityView({
                     <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0">
                       <div className="text-left sm:text-right">
                         <p className="text-base font-bold font-mono tabular-nums text-slate-950 dark:text-white">
-                          {formatMoney(
-                            r.grossFareUsd,
-                            selectedCountry.currencyCode,
-                            selectedCountry.currencySymbol,
-                            selectedCountry.exchangeRateToUsd
-                          )}
+                          {formatRideFare(r, countries, selectedCountry)}
                         </p>
                         <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                           ${r.grossFareUsd.toFixed(2)} USD · {r.distanceKm} km

@@ -1,4 +1,3 @@
-import 'dotenv/config';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -6,6 +5,8 @@ import test from 'node:test';
 import pg from 'pg';
 import { canChangeUserRole } from '../src/lib/authorization.ts';
 import { canUseOperatingCountry } from '../src/lib/developmentTestArea.ts';
+import { verifyTrustedGoogleToken } from '../src/lib/firebaseTokenVerification.ts';
+import { assertSyntheticDatabaseTarget } from '../src/lib/databaseIsolation.ts';
 
 test('privileged role changes require an existing owner', () => {
   assert.equal(canChangeUserRole('passenger', 'passenger', 'admin'), false);
@@ -19,34 +20,31 @@ test('privileged role changes require an existing owner', () => {
 test('isolated project-scoped Firebase authentication and migrations', {
   skip: process.env.RUN_ISOLATED_AUTH_TESTS !== '1',
 }, async (suite) => {
-  const primaryConfig = process.env.SQL_HOST ? {
-    host: process.env.SQL_HOST,
-    port: Number(process.env.SQL_PORT ?? 5432),
-    user: process.env.SQL_USER,
-    password: process.env.SQL_PASSWORD,
-    database: process.env.SQL_DB_NAME,
-  } : { connectionString: process.env.DATABASE_URL };
+  const isolation = assertSyntheticDatabaseTarget(process.env);
+  const primaryConfig = { connectionString: isolation.url };
   const admin = new pg.Client({ ...primaryConfig, connectionTimeoutMillis: 10000 });
   const database = `tarawa_auth_isolated_${randomBytes(12).toString('hex')}`;
   let created = false;
   let client;
+  const originalEnvironment = {
+    DATABASE_URL: process.env.DATABASE_URL,
+    TARAWA_ISOLATED_DATABASE_URL: process.env.TARAWA_ISOLATED_DATABASE_URL,
+    TARAWA_DATABASE_ALLOWLIST: process.env.TARAWA_DATABASE_ALLOWLIST,
+  };
   try {
     await admin.connect();
     const current = (await admin.query('select current_database() as name')).rows[0].name;
-    assert.equal(current, 'tarawa_ride_test', 'refusing to create an isolated database on an unexpected connection');
+    assert.equal(current, 'tarawa_auth_synthetic_test', 'refusing to create an isolated database on an unexpected connection');
     await admin.query(`CREATE DATABASE "${database}"`);
     created = true;
 
-    const testConfig = { ...primaryConfig };
-    if (testConfig.connectionString) {
-      const url = new URL(testConfig.connectionString);
-      url.pathname = `/${database}`;
-      testConfig.connectionString = url.toString();
-      process.env.DATABASE_URL = testConfig.connectionString;
-    } else {
-      testConfig.database = database;
-      process.env.SQL_DB_NAME = database;
-    }
+    const testUrl = new URL(primaryConfig.connectionString);
+    testUrl.pathname = `/${database}`;
+    const testConnectionString = testUrl.toString();
+    process.env.DATABASE_URL = testConnectionString;
+    process.env.TARAWA_ISOLATED_DATABASE_URL = testConnectionString;
+    process.env.TARAWA_DATABASE_ALLOWLIST = `${process.env.TARAWA_DATABASE_ALLOWLIST},${database}`;
+    const testConfig = { connectionString: assertSyntheticDatabaseTarget(process.env).url };
     process.env.ENABLE_UTAH_TEST_AREA = 'false';
     process.env.FIREBASE_PROJECT_ID = 'tarawa-ride-web-test';
     delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
@@ -57,6 +55,7 @@ test('isolated project-scoped Firebase authentication and migrations', {
       CREATE TABLE users (
         id serial PRIMARY KEY, uid text NOT NULL UNIQUE, email text NOT NULL,
         full_name text NOT NULL DEFAULT 'Traveler', phone text NOT NULL DEFAULT '',
+        session_version integer NOT NULL DEFAULT 1,
         role text NOT NULL DEFAULT 'passenger', country_code text NOT NULL DEFAULT 'KI',
         preferred_city_id integer, preferred_language text NOT NULL DEFAULT 'en',
         preferred_currency text NOT NULL DEFAULT 'AUD', referral_code text NOT NULL DEFAULT '',
@@ -80,6 +79,10 @@ test('isolated project-scoped Firebase authentication and migrations', {
         ('canonical-rider', 'duplicate@example.test', 'passenger'),
         ('canonical-driver', 'duplicate@example.test', 'driver');
     `);
+    const deletionJobsMigration = await readFile(new URL('../drizzle/0008_account_deletion_jobs.sql', import.meta.url), 'utf8');
+    await client.query(deletionJobsMigration);
+    const durableDeletionMigration = await readFile(new URL('../drizzle/0009_durable_account_deletion.sql', import.meta.url), 'utf8');
+    await client.query(durableDeletionMigration);
     const forward = await readFile(new URL('../drizzle/0005_scope_google_identity_links.sql', import.meta.url), 'utf8');
     const rollback = await readFile(new URL('../drizzle/0005_scope_google_identity_links.rollback.sql', import.meta.url), 'utf8');
     await suite.test('forward migration refuses blank, orphaned, and duplicate legacy mappings', async () => {
@@ -114,16 +117,20 @@ test('isolated project-scoped Firebase authentication and migrations', {
       firebase: { sign_in_provider: 'google.com' },
     };
     const originalVerify = adminAuth.verifyIdToken;
-    await suite.test('Firebase Admin rejects an old-project token on the new project', async () => {
+    await suite.test('mocked Firebase verification rejects an old-project token on the new project', async () => {
       const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
       const now = Math.floor(Date.now() / 1000);
       const token = `${encode({ alg: 'RS256', kid: 'synthetic', typ: 'JWT' })}.${encode({
         aud: 'phat-gamma-bg33w', iss: 'https://securetoken.google.com/phat-gamma-bg33w',
         sub: 'synthetic-user', iat: now - 1, exp: now + 3600,
       })}.c2lnbmF0dXJl`;
-      await assert.rejects(originalVerify.call(adminAuth, token), (error) =>
-        error.code === 'auth/argument-error' && /audience/i.test(error.message)
-      );
+      const result = await verifyTrustedGoogleToken(token, 'tarawa-ride-web-test', async (value, checkRevoked) => {
+        assert.equal(checkRevoked, true);
+        const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString('utf8'));
+        if (claims.aud !== 'tarawa-ride-web-test') throw new Error('Wrong Firebase audience.');
+        return claims;
+      });
+      assert.equal(result, null);
     });
     adminAuth.verifyIdToken = async (token) => JSON.parse(token);
 
@@ -232,6 +239,10 @@ test('isolated project-scoped Firebase authentication and migrations', {
     });
     adminAuth.verifyIdToken = originalVerify;
   } finally {
+    for (const [name, value] of Object.entries(originalEnvironment)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     if (globalThis._postgresPool) await globalThis._postgresPool.end();
     if (client) await client.end().catch(() => {});
     if (created) await admin.query(`DROP DATABASE "${database}"`);

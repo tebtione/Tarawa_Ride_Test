@@ -3,6 +3,7 @@ import {
   boolean,
   check,
   doublePrecision,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -11,12 +12,15 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
+  uuid,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
+  accountStatus: text('account_status').notNull().default('active'),
   fullName: text('full_name').notNull().default('Traveler'),
   phone: text('phone').notNull().default(''),
   sessionVersion: integer('session_version').notNull().default(1),
@@ -79,27 +83,67 @@ export const identityApprovalAudit = pgTable('identity_approval_audit', {
 
 export const accountDeletionJobs = pgTable('account_deletion_jobs', {
   id: serial('id').primaryKey(),
-  canonicalUid: text('canonical_uid').notNull(),
+  requestId: uuid('request_id').notNull().defaultRandom(),
+  canonicalUid: text('canonical_uid'),
+  canonicalUidFingerprint: text('canonical_uid_fingerprint'),
+  idempotencyKeyHash: text('idempotency_key_hash'),
   status: text('status').notNull().default('pending'),
   retentionReason: text('retention_reason').notNull().default('ride_financial_safety_and_audit_retention'),
   requestedByUid: text('requested_by_uid'),
+  providerProjectId: text('provider_project_id'),
+  providerUidCiphertext: text('provider_uid_ciphertext'),
+  providerUidIv: text('provider_uid_iv'),
+  providerUidTag: text('provider_uid_tag'),
+  providerDeletedAt: timestamp('provider_deleted_at'),
+  attemptCount: integer('attempt_count').notNull().default(0),
+  nextAttemptAt: timestamp('next_attempt_at').defaultNow().notNull(),
+  leaseOwner: text('lease_owner'),
+  leaseExpiresAt: timestamp('lease_expires_at'),
+  lastErrorCode: text('last_error_code').notNull().default(''),
+  anonymizedUid: text('anonymized_uid'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
   completedAt: timestamp('completed_at'),
-});
+}, (table) => [
+  uniqueIndex('account_deletion_request_id_unique').on(table.requestId),
+  uniqueIndex('account_deletion_idempotency_unique')
+    .on(table.canonicalUidFingerprint, table.idempotencyKeyHash)
+    .where(sql`${table.canonicalUidFingerprint} IS NOT NULL AND ${table.idempotencyKeyHash} IS NOT NULL`),
+  uniqueIndex('account_deletion_active_account_unique')
+    .on(table.canonicalUidFingerprint)
+    .where(sql`${table.canonicalUidFingerprint} IS NOT NULL AND ${table.status} IN ('pending', 'processing', 'retry', 'provider_deleted')`),
+  uniqueIndex('account_deletion_active_legacy_uid_unique')
+    .on(table.canonicalUid)
+    .where(sql`${table.canonicalUid} IS NOT NULL AND ${table.status} IN ('pending', 'processing', 'retry', 'provider_deleted')`),
+]);
 
 export const accountDeletionIdentityOutbox = pgTable('account_deletion_identity_outbox', {
   id: serial('id').primaryKey(),
-  jobId: integer('job_id').notNull(),
+  jobId: integer('job_id').notNull().references(() => accountDeletionJobs.id, { onDelete: 'restrict' }),
   firebaseProjectId: text('firebase_project_id').notNull(),
   firebaseUidFingerprint: text('firebase_uid_fingerprint').notNull(),
   action: text('action').notNull().default('revoke'),
   status: text('status').notNull().default('pending'),
   attemptCount: integer('attempt_count').notNull().default(0),
+  nextAttemptAt: timestamp('next_attempt_at').defaultNow().notNull(),
+  leaseOwner: text('lease_owner'),
+  leaseExpiresAt: timestamp('lease_expires_at'),
   lastError: text('last_error').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  completedAt: timestamp('completed_at'),
 });
+
+export const accountDeletionEvents = pgTable('account_deletion_events', {
+  id: serial('id').primaryKey(),
+  jobId: integer('job_id').notNull().references(() => accountDeletionJobs.id, { onDelete: 'restrict' }),
+  eventType: text('event_type').notNull(),
+  errorCode: text('error_code').notNull().default(''),
+  attemptCount: integer('attempt_count').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('account_deletion_events_job_created_idx').on(table.jobId, table.createdAt),
+]);
 
 export const authSessionRevocations = pgTable('auth_session_revocations', {
   sessionId: text('session_id').primaryKey(),

@@ -1,7 +1,11 @@
-import 'dotenv/config';
 import pg from 'pg';
+import { initializeDatabaseEnvironment } from '../src/lib/databaseIsolation.ts';
 
-const databases = [
+const isolatedDatabase = initializeDatabaseEnvironment();
+
+const databases = isolatedDatabase ? [
+  [isolatedDatabase.database, { connectionString: isolatedDatabase.url }],
+] : [
   ['tarawa_ride_test', process.env.SQL_HOST ? {
     host: process.env.SQL_HOST,
     port: Number(process.env.SQL_PORT ?? 5432),

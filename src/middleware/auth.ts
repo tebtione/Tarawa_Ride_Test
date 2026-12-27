@@ -1,12 +1,13 @@
 import crypto from 'crypto';
 import { NextFunction, Request, Response } from 'express';
 import { DecodedIdToken } from 'firebase-admin/auth';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, or } from 'drizzle-orm';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { verifyTrustedGoogleToken } from '../lib/firebaseTokenVerification.ts';
-import { db, isTransientDbError, withDbRetry } from '../db/index.ts';
+import { db, getAccountDeletionLockPool, isTransientDbError, withDbRetry } from '../db/index.ts';
 import { accountDeletionJobs, authSessionRevocations, googleIdentityLinks, users } from '../db/schema.ts';
-import { accountDeletionAccessAllowed } from '../lib/accountDeletionAccess.ts';
+import { accountDeletionAccessAllowed, canonicalUidFingerprint } from '../lib/accountDeletionAccess.ts';
+import { acquireAccountDeletionLock } from '../lib/accountDeletionLock.ts';
 
 export class DbUnavailableError extends Error {
   constructor(message = 'Database is starting up. Please try again in a moment.', cause?: unknown) {
@@ -125,12 +126,14 @@ export interface SessionTokenPayload {
   authMethod: 'email' | 'phone';
   sessionId: string;
   sessionVersion: number;
+  issuedAt?: number;
   exp: number;
 }
 
-export function signSessionToken(payload: Omit<SessionTokenPayload, 'exp'>): string {
+export function signSessionToken(payload: Omit<SessionTokenPayload, 'exp' | 'issuedAt'> & { issuedAt?: number }): string {
   const fullPayload: SessionTokenPayload = {
     ...payload,
+    issuedAt: payload.issuedAt ?? Date.now(),
     exp: Date.now() + SESSION_TTL_MS,
   };
   const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
@@ -178,6 +181,9 @@ export interface AuthenticatedIdentity {
   email?: string;
   name?: string;
   picture?: string;
+  auth_time?: number;
+  issuedAt?: number;
+  sessionId?: string;
 }
 
 export interface AuthRequest extends Request {
@@ -190,7 +196,10 @@ export async function isCanonicalAccountAccessible(canonicalUid: string): Promis
   return accountDeletionAccessAllowed(canonicalUid, (uid) => withDbRetry(() =>
     db.select({ status: accountDeletionJobs.status })
       .from(accountDeletionJobs)
-      .where(eq(accountDeletionJobs.canonicalUid, uid))
+      .where(or(
+        eq(accountDeletionJobs.canonicalUid, uid),
+        eq(accountDeletionJobs.canonicalUidFingerprint, canonicalUidFingerprint(uid))
+      ))
       .limit(1)
   ));
 }
@@ -276,6 +285,8 @@ export async function verifyAuthToken(token: string): Promise<{
           uid: existing[0].uid,
           email: existing[0].email,
           name: existing[0].fullName,
+          issuedAt: payload.issuedAt,
+          sessionId: payload.sessionId,
         },
       };
     } catch (err) {
@@ -461,6 +472,30 @@ export const requireAuth = async (
   req.authMethod = verified.authMethod;
   req.user = verified.user;
   req.dbUser = verified.dbUser;
+
+  const deletionRoute = req.method.toUpperCase() === 'DELETE' && req.path.replace(/\/+$/, '') === '/api/me';
+  if (!deletionRoute) {
+    let releaseLease: (() => Promise<void>) | undefined;
+    try {
+      releaseLease = await acquireAccountDeletionLock(getAccountDeletionLockPool(), verified.dbUser.uid, 'shared');
+      if (!await isCanonicalAccountAccessible(verified.dbUser.uid)) {
+        await releaseLease().catch(() => {});
+        return res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
+      }
+    } catch {
+      if (releaseLease) await releaseLease().catch(() => {});
+      return res.status(503).json({ error: 'Account security state is temporarily unavailable.' });
+    }
+
+    let released = false;
+    const releaseOnce = async () => {
+      if (released) return;
+      released = true;
+      await releaseLease?.().catch(() => {});
+    };
+    res.once('finish', () => { void releaseOnce(); });
+    res.once('close', () => { void releaseOnce(); });
+  }
   return next();
 };
 

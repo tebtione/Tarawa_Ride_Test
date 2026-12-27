@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import { transform } from 'esbuild';
-import { accountDeletionAccessAllowed, accountDeletionDeliveryAllowed } from '../src/lib/accountDeletionAccess.ts';
+import { accountDeletionAccessAllowed, accountDeletionDeliveryAllowed, canonicalUidFingerprint } from '../src/lib/accountDeletionAccess.ts';
 
 test('two instances consult shared deletion state and deny pending, failed, or completed accounts', async () => {
   const records = new Map();
@@ -26,6 +26,13 @@ test('missing identities, malformed records, and unavailable persistence fail cl
   assert.equal(await accountDeletionAccessAllowed('synthetic-account', async () => null), false);
   assert.equal(await accountDeletionAccessAllowed('synthetic-account', async () => [null]), false);
   assert.equal(await accountDeletionAccessAllowed('synthetic-account', async () => { throw new Error('private data'); }), false);
+});
+
+test('canonical account fingerprints are deterministic and do not contain the source UID', () => {
+  const fingerprint = canonicalUidFingerprint('synthetic-account');
+  assert.match(fingerprint, /^[A-Fa-f0-9]{64}$/);
+  assert.equal(canonicalUidFingerprint('synthetic-account'), fingerprint);
+  assert.notEqual(fingerprint, 'synthetic-account');
 });
 
 test('existing custom and Firebase sessions are rejected across instances when deletion is pending', async () => {
@@ -108,6 +115,8 @@ test('actual broadcast handler checks shared deletion state on two simulated ins
     const socket = { readyState: 1, messages: [], send(message) { this.messages.push(message); }, close() { this.readyState = 2; } };
     const client = { ws: socket, isAuthenticated: true, uid: 'synthetic-account' };
     const context = { wsClients: new Set([client]), WebSocket: { OPEN: 1 }, accountDeletionDeliveryAllowed,
+      getAccountDeletionLockPool: () => ({}),
+      acquireAccountDeletionLock: async () => async () => {},
       isCanonicalAccountAccessible: (uid) => accountDeletionAccessAllowed(uid, async () => shared.records) };
     vm.runInNewContext(code, context);
     return { client, socket, broadcast: context.broadcast };
@@ -136,12 +145,15 @@ test('database-backed account guard denies pending jobs and persistence failures
   assert.ok(start >= 0 && end > start);
   const { code } = await transform(`globalThis.check = ${source.slice(start + 'export '.length, end + 2)};`, { loader: 'ts', target: 'es2022' });
   const state = { records: [], unavailable: false };
+  const queriedColumns = [];
   const context = {
     accountDeletionAccessAllowed,
-    accountDeletionJobs: { status: 'status', canonicalUid: 'canonicalUid' },
-    eq: (column, uid) => { assert.equal(column, 'canonicalUid'); assert.equal(uid, 'synthetic-account'); return true; },
+    canonicalUidFingerprint,
+    accountDeletionJobs: { status: 'status', canonicalUid: 'canonicalUid', canonicalUidFingerprint: 'canonicalUidFingerprint' },
+    eq: (column, value) => { queriedColumns.push([column, value]); return true; },
+    or: (...conditions) => conditions.some(Boolean),
     withDbRetry: (operation) => operation(),
-    db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => { if (state.unavailable) throw new Error('private data'); return state.records; } }) }) }) },
+    db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => { assert.deepEqual(queriedColumns.map(([column]) => column), ['canonicalUid', 'canonicalUidFingerprint']); assert.equal(queriedColumns[1][1], canonicalUidFingerprint('synthetic-account')); if (state.unavailable) throw new Error('private data'); return state.records; } }) }) }) },
   };
   vm.runInNewContext(code, context);
   assert.equal(await context.check('synthetic-account'), true);

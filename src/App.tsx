@@ -1125,6 +1125,7 @@ function MeridianShell({
           <ActivityView
             activeTab={activityTab}
             onChangeTab={setActivityTab}
+            countries={catalog.countries}
             selectedCountry={selectedCountry}
             wsEvents={wsEvent}
             onGoHome={(mode) => {

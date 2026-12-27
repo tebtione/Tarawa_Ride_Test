@@ -1,8 +1,14 @@
+import { createHash } from 'node:crypto';
+
 export interface DeletionAccessRecord {
   status: string;
 }
 
 export type DeletionAccessLookup = (canonicalUid: string) => Promise<readonly DeletionAccessRecord[]>;
+
+export function canonicalUidFingerprint(canonicalUid: string): string {
+  return createHash('sha256').update(canonicalUid).digest('hex');
+}
 
 export async function accountDeletionAccessAllowed(canonicalUid: string, lookup: DeletionAccessLookup): Promise<boolean> {
   if (typeof canonicalUid !== 'string' || !canonicalUid.trim() || typeof lookup !== 'function') return false;

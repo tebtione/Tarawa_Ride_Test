@@ -8,6 +8,7 @@
     "start": "tsx server.ts",
     "build": "vite build",
     "test": "node --import tsx --test tests/*.test.mjs",
+    "test:isolated-db": "node scripts/run-isolated-regression.mjs",
     "db:push": "drizzle-kit push --config=src/db/drizzle.config.ts --force",
     "db:seed": "tsx src/db/seed-runner.ts",
     "build:mobile": "vite build && npx cap sync",

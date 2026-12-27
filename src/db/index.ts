@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool, PoolConfig } from 'pg';
 import * as schema from './schema.ts';
@@ -7,9 +7,18 @@ import {
   isUtahTestAreaEnabled,
   isUtahTestAreaRequested,
 } from '../lib/developmentTestArea.ts';
+import { assertSyntheticDatabaseTarget, SYNTHETIC_DATABASE_MODE } from '../lib/databaseIsolation.ts';
+
+if (process.env.TARAWA_DATABASE_MODE === SYNTHETIC_DATABASE_MODE) {
+  assertSyntheticDatabaseTarget(process.env);
+} else {
+  if (process.env.TARAWA_DATABASE_MODE) throw new Error('Unknown database isolation mode.');
+  dotenv.config({ override: false });
+}
 
 declare global {
   var _postgresPool: Pool | undefined;
+  var _accountDeletionLockPool: Pool | undefined;
 }
 
 const TRANSIENT_DB_ERROR_CODES = new Set([
@@ -68,6 +77,19 @@ export async function withDbRetry<T>(
 }
 
 function buildPoolConfig(): PoolConfig {
+  if (process.env.TARAWA_DATABASE_MODE === SYNTHETIC_DATABASE_MODE) {
+    const target = assertSyntheticDatabaseTarget(process.env);
+    return {
+      max: 10,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
+      connectionString: target.url,
+      ssl: false,
+    };
+  }
+  if (process.env.TARAWA_DATABASE_MODE) throw new Error('Unknown database isolation mode.');
   const testAreaRequested = isUtahTestAreaRequested();
   if (testAreaRequested && !isUtahTestAreaEnabled()) {
     throw new Error(
@@ -126,6 +148,20 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
-const pool = createPool();
+export function getAccountDeletionLockPool(): Pool {
+  if (!global._accountDeletionLockPool) {
+    global._accountDeletionLockPool = new Pool({
+      ...buildPoolConfig(),
+      max: 20,
+      connectionTimeoutMillis: 10_000,
+    });
+    global._accountDeletionLockPool.on('error', () => {
+      console.error('Account deletion coordination connection failed.');
+    });
+  }
+  return global._accountDeletionLockPool;
+}
 
-export const db = drizzle(pool, { schema });
+export const postgresPool = createPool();
+
+export const db = drizzle(postgresPool, { schema });
