@@ -264,6 +264,50 @@ test('declines and cancellations are terminal and cannot be accepted afterward',
   assert.equal(arrival.status, 409);
 });
 
+test('synthetic rides can be cancelled before pickup but not after the trip starts', async () => {
+  for (const cancelAt of ['requested', 'accepted', 'arriving']) {
+    const request = createTestApi();
+    await setDriverOnline(request);
+    const created = await requestRide(request);
+    const rideId = created.body.ride.id;
+
+    if (cancelAt !== 'requested') {
+      await request(`/api/driver/rides/${rideId}/accept`, 'POST');
+    }
+    if (cancelAt === 'arriving') {
+      await request(`/api/driver/rides/${rideId}/status`, 'POST', { status: 'arriving' });
+    }
+
+    const cancelled = await request(`/api/rides/${rideId}/cancel`, 'POST');
+    assert.equal(cancelled.status, 200);
+    assert.equal(cancelled.body.ride.status, 'cancelled');
+    assert.equal(cancelled.body.ride.paymentStatus, 'simulated');
+    const activeAgain = await request(`/api/driver/rides/${rideId}/status`, 'POST', {
+      status: 'arriving',
+    });
+    assert.equal(activeAgain.status, 409);
+  }
+
+  const request = createTestApi();
+  await setDriverOnline(request);
+  const created = await requestRide(request);
+  const rideId = created.body.ride.id;
+  await request(`/api/driver/rides/${rideId}/accept`, 'POST');
+  await request(`/api/driver/rides/${rideId}/status`, 'POST', { status: 'arriving' });
+  const started = await request(`/api/driver/rides/${rideId}/status`, 'POST', {
+    status: 'in_progress',
+    pickupPin: created.body.ride.pickupPin,
+  });
+  assert.equal(started.body.ride.status, 'in_progress');
+
+  const cancelled = await request(`/api/rides/${rideId}/cancel`, 'POST');
+  assert.equal(cancelled.status, 409);
+  const workspace = await request('/api/driver/workspace?countryCode=KI&cityId=1');
+  assert.equal(workspace.body.myTrips[0].status, 'in_progress');
+  assert.equal(workspace.body.myTrips[0].paymentStatus, 'simulated');
+  assert.equal(workspace.body.driver.availableBalanceUsd, 0);
+});
+
 test('synthetic GPS is deterministic and requests outside selected service areas fail closed', async () => {
   const city = findSyntheticCity('US', 103);
   assert.ok(city);

@@ -606,17 +606,27 @@ export function ActivityView({
             </div>
 
             <div className="text-xs space-y-1.5 text-slate-600 dark:text-slate-300">
+              {receiptRide.paymentStatus === 'simulated' && (
+                <p className="rounded-lg border border-amber-300 bg-amber-50 p-2 font-semibold text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+                  Development test receipt only. No payment was made and no driver wallet credit was created.
+                </p>
+              )}
               <p>From: {receiptRide.pickupAddress}</p>
               <p>To: {receiptRide.dropoffAddress}</p>
               <p className="font-mono tabular-nums">
-                Distance: {receiptRide.distanceKm} km · Duration: {receiptRide.durationMin} min · Paid
-                via {receiptRide.paymentMethod}
+                Distance: {receiptRide.distanceKm} km · Duration: {receiptRide.durationMin} min ·{' '}
+                {receiptRide.paymentStatus === 'simulated' ? 'Simulated via' : 'Paid via'}{' '}
+                {receiptRide.paymentMethod}
               </p>
             </div>
 
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs space-y-1.5">
               <div className="flex justify-between text-slate-900 dark:text-white">
-                <span>Total Charged (USD)</span>
+                <span>
+                  {receiptRide.paymentStatus === 'simulated'
+                    ? 'Simulated Fare (USD)'
+                    : 'Total Charged (USD)'}
+                </span>
                 <span className="font-mono font-bold tabular-nums">
                   ${receiptRide.grossFareUsd.toFixed(2)}
                 </span>

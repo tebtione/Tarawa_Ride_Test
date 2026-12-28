@@ -9,12 +9,12 @@ async function readSource(path) {
   return readFile(sourceUrl(path), 'utf8');
 }
 
-test('Android synthetic banner and sticky header share one native/browser safe-area value', async () => {
+test('Android synthetic content applies system-bar insets to the WebView viewport', async () => {
   const [app, css, activity, capacitor] = await Promise.all([
     readSource('../src/App.tsx'),
     readSource('../src/index.css'),
     readSource('../android-offline/app/src/main/java/com/tarawaride/app/offline/MainActivity.java'),
-    readFile(sourceUrl('../android-offline/app/src/main/assets/capacitor.config.json'), 'utf8').then(JSON.parse),
+    readFile(sourceUrl('../android-offline/capacitor.config.json'), 'utf8').then(JSON.parse),
   ]);
 
   assert.match(app, /role="status"[\s\S]*?className="safe-area-top/);
@@ -26,15 +26,11 @@ test('Android synthetic banner and sticky header share one native/browser safe-a
   assert.match(css, /padding-top:\s*var\(--app-safe-area-top\)/);
   assert.match(css, /top:\s*var\(--app-safe-area-top\)/);
   assert.match(activity, /WindowCompat\.setDecorFitsSystemWindows\(getWindow\(\), false\)/);
-  assert.match(activity, /WindowInsetsCompat\.Type\.statusBars\(\)\s*\|\s*WindowInsetsCompat\.Type\.displayCutout\(\)/);
-  assert.match(activity, /--android-status-inset-top/);
-  assert.match(activity, /--android-safe-area-inset-bottom/);
-  assert.match(activity, /navigationBars\(\)\s*\|\s*WindowInsetsCompat\.Type\.displayCutout\(\)/);
-  assert.match(activity, /getDisplayMetrics\(\)\.density/);
-  assert.match(activity, /statusInsetTop\) \/ \(density > 0 \? density : 1f\)/);
-  assert.match(activity, /document\.getElementById\('root'\)/);
-  assert.doesNotMatch(activity, /webView\.setPadding\(/);
-  assert.equal(capacitor.plugins.StatusBar.overlaysWebView, true);
+  assert.match(activity, /WindowInsetsCompat\.Type\.systemBars\(\)\s*\|\s*WindowInsetsCompat\.Type\.displayCutout\(\)/);
+  assert.match(activity, /view\.setPadding\([\s\S]*?initialPaddingTop \+ safeInsets\.top[\s\S]*?initialPaddingBottom \+ safeInsets\.bottom/);
+  assert.match(activity, /return windowInsets\.inset\([\s\S]*?safeInsets\.top[\s\S]*?safeInsets\.bottom/);
+  assert.doesNotMatch(activity, /evaluateJavascript|android-status-inset-top/);
+  assert.equal(capacitor.plugins.StatusBar.overlaysWebView, false);
   assert.equal(capacitor.plugins.StatusBar.style, 'LIGHT');
 });
 

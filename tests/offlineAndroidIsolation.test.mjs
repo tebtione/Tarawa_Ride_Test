@@ -20,12 +20,14 @@ test('offline Android package has no network or device-location permissions', as
 
 test('offline Android config is local-only and keeps the synthetic package identity', async () => {
   const config = JSON.parse(await read('android-offline/capacitor.config.json'));
+  const activity = await read('android-offline/app/src/main/java/com/tarawaride/app/offline/MainActivity.java');
   assert.equal(config.appId, 'com.tarawaride.app.offline');
   assert.equal(config.appName, 'Tarawa Ride Offline Test');
   assert.equal(config.server.url, undefined);
   assert.equal(config.server.allowNavigation, undefined);
   assert.equal(config.android.webContentsDebuggingEnabled, false);
-  assert.equal(config.plugins.StatusBar.overlaysWebView, true);
+  assert.equal(config.plugins.StatusBar.overlaysWebView, false);
+  assert.match(activity, /view\.setPadding\([\s\S]*?safeInsets\.top[\s\S]*?safeInsets\.bottom/);
 });
 
 test('offline build overrides live maps and remote Capacitor server settings', async () => {

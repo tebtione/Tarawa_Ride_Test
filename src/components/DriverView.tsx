@@ -40,6 +40,7 @@ import {
   resolveSimulatedLocation,
 } from '../lib/locationSimulation.ts';
 import { formatMoney, haversineKm } from '../lib/pricing.ts';
+import { resolveSyntheticHeartbeatLocation } from '../lib/syntheticLocationSimulation.ts';
 import {
   CityConfig,
   CountryConfig,
@@ -502,7 +503,12 @@ export function DriverView({
         return;
       }
       const updateSimulatedLocation = () => {
-        pushDriverLocation(simulatedLocation.lat, simulatedLocation.lng, 0, true, true);
+        const location = resolveSyntheticHeartbeatLocation(
+          Boolean(activeTrip),
+          driverLiveCoordsRef.current,
+          simulatedLocation
+        );
+        pushDriverLocation(location.lat, location.lng, location.heading, true, true);
       };
       updateSimulatedLocation();
       const heartbeat = window.setInterval(updateSimulatedLocation, 30_000);
