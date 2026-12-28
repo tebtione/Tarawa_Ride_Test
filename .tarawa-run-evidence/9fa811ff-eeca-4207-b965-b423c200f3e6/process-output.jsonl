@@ -364,3 +364,14 @@
 {"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ probe never assigns the read-only PowerShell PID variable (780.5094ms)"}
 {"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ probe refuses execution in the owner account (935.4804ms)"}
 {"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ observer independently rejects a process owned by the wrong account (2373.4908ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ observer rejects an old start boundary, a stale PID and a missing process (4886.9349ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ observer rejects a process that exited before inspection (1713.6416ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"ℹ tests 334"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"ℹ suites 0"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"ℹ pass 328"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"ℹ fail 0"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"ℹ cancelled 0"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"ℹ skipped 6"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"ℹ todo 0"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"ℹ duration_ms 106446.5621"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"finished","utc":"2026-12-28T06:04:31.034Z","exitCode":0,"signal":null,"timedOut":false,"outputIncomplete":false,"outputComplete":true,"processSucceeded":true}
