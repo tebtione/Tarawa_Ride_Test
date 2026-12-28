@@ -352,3 +352,15 @@
 {"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ rehearsal startup requires port 3001, port 5433 and exact primary database (0.8167ms)"}
 {"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ supervisor uses separate LiteralPath checks and no duplicate binding AST (890.1645ms)"}
 {"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ PowerShell resolves full FileSystemRights type and rejects invalid IO alias (1106.9119ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ owner supervisor validates individual prohibited staging rights (5.4117ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ strict owner input parser rejects malformed restricted handoffs (7585.6722ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ strict owner input parser source rejects extra fields and stale timestamps (1.6919ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ owner supervisor and observer allow only approved probe paths (1.2633ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ owner-side supervisor source is synthetic-only and owner-bound (0.9608ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ owner-side supervisor runtime rejects an incorrect owner or process (1725.6431ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ pipe launcher source fails closed for Live mode (0.8384ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ pipe launcher runtime rejects Live mode before transport (1549.0651ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ restricted rehearsal probe is credential-free and synthetic-only (2.2892ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ probe never assigns the read-only PowerShell PID variable (780.5094ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ probe refuses execution in the owner account (935.4804ms)"}
+{"runId":"9fa811ff-eeca-4207-b965-b423c200f3e6","stage":"offline-serial-tests","type":"output","stream":"stdout","text":"✔ observer independently rejects a process owned by the wrong account (2373.4908ms)"}
