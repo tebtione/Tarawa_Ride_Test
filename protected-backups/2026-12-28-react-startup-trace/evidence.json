@@ -1,0 +1,830 @@
+{
+  "runId": "react-startup-trace",
+  "navigation": {
+    "ready": {
+      "title": "Tarawa Ride — Ride-Hailing Platform",
+      "ready": "complete",
+      "root": true,
+      "rootHtml": "<div role=\"status\" class=\"safe-area-top w-full px-3 py-2 text-center text-[10px] font-bold leading-tight text-amber-100 bg-amber-950 border-b border-amber-700\">DEVELOPMENT TEST — NO REAL TRANSACTIONS</div><div class=\"min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-20 md:pb-0 transition-colors\"><header class=\"sticky z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 safe-area-sticky\"><div class=\"max-w-[1440px] mx-auto w-full px-3 sm:px-6 min-h-14 py-2 flex items-center justify-between gap-1 sm:gap-5\"><button type=\"button\" aria-label=\"Tarawa Ride home\" class=\"flex items-center gap-2.5 text-lg font-extrabold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0 font-display cursor-pointer\"><img alt=\"Tarawa Ride\" class=\"w-8 h-8 rounded-lg object-cover shadow-sm shrink-0\" src=\"/assets/aistudio/Car_Ride_App_Icon_794b37ff.png\"><span class=\"max-[400px]:hidden\">Tarawa Ride</s",
+      "rootChildren": 2,
+      "bodyText": "DEVELOPMENT TEST — NO REAL TRANSACTIONS\nTarawa Ride\nSign out\nHome\n\nExplore a synthetic ride workflow in South Tarawa.\n\nPassenger\nDriver\n\nPassenger Mode · Kiribati · South Tarawa · AUD · 0 drivers online\n\nSouth Tarawa\nBetio\nBikenibeu / Bonriki\nOffline Vector Map\nEmergency 192\nBook a Ride\n\nSet pickup & destination on the South Tarawa map\n\nTrips (0)\n·\n0 pts\nRide\nSchedule\nCorporate\nDelivery\nUse Synthetic GPS\nPin on Map\n\nTip: Tap anywhere on the touchable map to pinpoint your exact destination or sna",
+      "scripts": [
+        {
+          "src": "",
+          "type": "module"
+        },
+        {
+          "src": "http://127.0.0.1:4173/@vite/client",
+          "type": "module"
+        },
+        {
+          "src": "http://127.0.0.1:4173/src/main.tsx?t=1798440714157",
+          "type": "module"
+        }
+      ]
+    }
+  },
+  "directImport": {
+    "ok": true,
+    "rootChildren": 2
+  },
+  "network": [
+    {
+      "url": "http://127.0.0.1:4173/?trace=1798440721781",
+      "status": 200,
+      "mime": "text/html"
+    },
+    {
+      "url": null,
+      "error": "net::ERR_NAME_NOT_RESOLVED",
+      "canceled": false
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/main.tsx?t=1798440714157",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/manifest.webmanifest",
+      "status": 200,
+      "mime": "application/manifest+json"
+    },
+    {
+      "url": "http://127.0.0.1:4173/@react-refresh",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/node_modules/.vite/deps/react.js?v=a7e9ca74",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=a7e9ca74",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/@vite/client",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/node_modules/.vite/deps/react-D1_2JEJz.js?v=a7e9ca74",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/node_modules/.vite/deps/react-dom_client.js?v=a7e9ca74",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/node_modules/.vite/deps/react-dom-B6yRvNSx.js?v=a7e9ca74",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/node_modules/vite/dist/client/env.mjs",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440714157",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/App.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/node_modules/.vite/deps/@vis__gl_react-google-maps.js?v=a7e9ca74",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/node_modules/.vite/deps/lucide-react.js?v=a7e9ca74",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/DeveloperTestingSettings.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/ActivityView.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/AccountView.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/LegalPages.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/LoginGate.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/MobileAppQrCard.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/context/ThemeContext.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/hooks/usePWAInstall.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/i18n/translations.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/context/AuthContext.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/DriverView.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/data/offlineSyntheticCatalog.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/lib/locationSimulation.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/lib/pricing.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/lib/countryFormats.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/lib/publicUrl.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/node_modules/.vite/deps/qrcode__react.js?v=a7e9ca74",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/AdminDashboard.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/ArchitectureDocsView.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/UberCardModal.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/assets/images/tarawa_island_beach_1796804987135.jpg?import",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/lib/offlineAuthPolicy.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/lib/firebase.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/PassengerView.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/lib/offlineSyntheticApi.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/lib/driverAvailability.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/DriverDocumentsUpload.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/DriverSafetyRules.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/node_modules/.vite/deps/firebase_app.js?v=a7e9ca74",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/DriverProfileManagement.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/DriverWeeklyEarningsChart.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/WorldMapCanvas.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/data/utahTestOperatingAreas.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/firebase-applet-config.json?import",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/lib/browserFirebaseProvider.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/data/offlineGazetteer.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/data/tarawaOperatingAreas.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/hooks/useAutocompleteSuggestions.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/node_modules/.vite/deps/index.esm-CrKX7aBT.js?v=a7e9ca74",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/lib/paymentPolicy.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/lib/operatingArea.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/node_modules/.vite/deps/firebase_auth.js?v=a7e9ca74",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/components/PassengerVerificationGate.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/node_modules/.vite/deps/d3.js?v=a7e9ca74",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/assets/aistudio/Car_Ride_App_Icon_794b37ff.png",
+      "status": 200,
+      "mime": "image/png"
+    },
+    {
+      "url": "http://127.0.0.1:4173/pwa-192x192.png",
+      "status": 200,
+      "mime": "image/png"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440723984",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440724675",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440724677",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440724679",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440724681",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440724693",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440724695",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440724696",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440725070",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440725241",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440725259",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/main.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440725261",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440732976",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "url": "http://127.0.0.1:4173/src/index.css?t=1798440725263",
+      "status": 200,
+      "mime": "text/javascript"
+    }
+  ],
+  "logs": [
+    {
+      "type": "debug",
+      "args": [
+        "[vite] connecting..."
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite] connected."
+      ]
+    },
+    {
+      "type": "info",
+      "args": [
+        "%cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools",
+        "font-weight:bold"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite] connecting..."
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite] connected."
+      ]
+    },
+    {
+      "type": "info",
+      "args": [
+        "%cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools",
+        "font-weight:bold"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    },
+    {
+      "type": "error",
+      "args": [
+        "You are calling ReactDOMClient.createRoot() on a container that has already been passed to createRoot() before. Instead, call root.render() on the existing root instead if you want to update it."
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite]",
+        "hot updated: /src/index.css"
+      ]
+    }
+  ],
+  "exceptions": [],
+  "screenshot": "synthetic-browser.png"
+}

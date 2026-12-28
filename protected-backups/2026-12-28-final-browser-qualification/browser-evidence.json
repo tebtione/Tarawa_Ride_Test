@@ -1,0 +1,58 @@
+{
+  "runId": "2026-12-28-final-browser-qualification",
+  "navigation": {
+    "frameId": "8738EA574C763465EB3229F728CD4707",
+    "loaderId": "C3568B112BC39BB46EC9A645FD49EE34",
+    "errorText": null
+  },
+  "readyObservedMs": 12610,
+  "rendered": {
+    "href": "http://127.0.0.1:4173/",
+    "readyState": "complete",
+    "title": "Tarawa Ride — Ride-Hailing Platform",
+    "rootChildren": 2,
+    "bodyText": "DEVELOPMENT TEST — NO REAL TRANSACTIONS\nTarawa Ride\nSign out\nHome\n\nExplore a synthetic ride workflow in South Tarawa.\n\nPassenger\nDriver\n\nPassenger Mode · Kiribati · South Tarawa · AUD · 0 drivers online\n\nSouth Tarawa\nBetio\nBikenibeu / Bonriki\nOffline Vector Map\nEmergency 192\nBook a Ride\n\nSet pickup & destination on the South Tarawa map\n\nTrips (0)\n·\n0 pts\nRide\nSchedule\nCorporate\nDelivery\nUse Synthetic GPS\nPin on Map\n\nTip: Tap anywhere on the touchable map to pinpoint your exact destination or snap to a nearby spot.\n\nChoose Ride Tier\n6.4 km · ~11 min\n2026\n\n2026 Synthetic X (Economy) Test Vehicle\n\nA$12.60\n\n4 seats · SYNTH-001-1 · Synthetic Test Driver (5.0★)\n\nFair fare · Driver gets A$10.53 (90%) · Synthetic test vehicle\n\n2026\n\n2026 Synthetic Comfort Test Vehicle\n\nA$17.19\n\n4 seats · SYNTH-001-2 · Synthetic Test Driver (5.0★)\n\nFair fare · Driver gets A$14.41 (90%) · Synthetic test vehicle\n\n2026\n\n2026 Synthetic XL Test Vehicle\n\nA$21.59\n\n6 seats · SYNTH-001-3 · Synthetic Test Driver (5.0★)\n\nFair fare · Driver gets A$18.13 (90%) · Synthetic test vehicle\n\nSynthetic Test Payment · No Real Money\n\nRide fares and driver earnings are estimates only. No payment, cash collection, or payout will occur.\n\nOptional Driver Tip\n100% goes to driver\nNo Tip\nA$3.08\nA$7.70\nA$15.40\nTarawa Ride Rewards\n0 pts (Island Bronze)\nKeep Points\n100 pts (-$1.00)\n250 pts (-$2.50)\n500 pts (-$5.00)\n\n100 pts = $1.00 USD off fare\n+82 pts earned on ride\n\nPromo Code (e.g. TARAWA15)\nApply\nPassenger Mobile (Kiribati)\nFormat: +686 7301 2345\nFare Breakdown (Base + Distance)\nA$11.70\nBooking & Service Fees\nA$0.89\nTotal Estimate (AUD)\nA$12.60 ($8.18 USD)\nTarawa Ride Rewards earned after trip\n+82 pts\n\nPassenger Safety Rule: No Solo Minor / Young Riders\n\nYoung or minor passengers are not admitted alone by pickup drivers and must be accompanied by an adult (18+). For police or emergency help anytime, call 192.\n\nI confirm the rider is an adult (18+), or any minor/young passenger is accompanied by an adult.\nRequest Synthe",
+    "hasSyntheticBanner": true,
+    "hasPassenger": true,
+    "hasDriver": true,
+    "hasSouthTarawa": true
+  },
+  "exceptions": [],
+  "consoleMessages": [
+    {
+      "type": "debug",
+      "args": [
+        "[vite] connecting..."
+      ]
+    },
+    {
+      "type": "debug",
+      "args": [
+        "[vite] connected."
+      ]
+    },
+    {
+      "type": "info",
+      "args": [
+        "%cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools",
+        "font-weight:bold"
+      ]
+    }
+  ],
+  "externalRequests": [
+    {
+      "url": "https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap",
+      "type": "Stylesheet",
+      "requestId": "14080.3"
+    }
+  ],
+  "networkFailures": [
+    {
+      "url": "https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap",
+      "errorText": "net::ERR_NAME_NOT_RESOLVED",
+      "blockedReason": null
+    }
+  ],
+  "requestCount": 64,
+  "screenshot": ".tarawa-browser-final-2026-12-28/browser-ready.png"
+}

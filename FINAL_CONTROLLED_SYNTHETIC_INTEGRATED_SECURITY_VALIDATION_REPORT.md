@@ -186,4 +186,66 @@ No PostgreSQL startup, source remediation, integrated retry, Android action, liv
 | Google Play internal testing | NO-GO |
 | Apple App Store publication | NO-GO |
 
+## Fresh Run 4e4454b2-c0e9-455d-907f-7dce042ea753
+
+- Run verdict: **FAILED BEFORE SCHEMA PREPARATION**.
+- Preflight started 2026-12-28T07:00:34.251Z.
+- Cluster startup began 2026-12-28T07:00:35.835Z.
+- `initdb.exe` reached 120000 ms and was terminated by the existing subprocess deadline.
+- `initdb.exe` exit was observed as timeout status and late completion was ignored.
+- Cleanup started 2026-12-28T07:02:41.015Z and completed in 792 ms.
+- Runner exit code: 1.
+- Test-process exit code: not applicable; no test process started.
+- Four schema stages: not executed.
+- Complete integrated test inventory: not executed.
+- Six database-gated tests: not executed.
+- Provider call counts, revoke/delete calls, simulated effects, and durable state transitions: not applicable.
+- PostgreSQL stop request: not applicable; no cluster became owned and ready.
+- PostgreSQL shutdown verification: not applicable; the 120-second shutdown deadline was not reached.
+- Browser qualification immediately before this run passed: complete document, 2 React children, synthetic banner, Passenger/Driver/South Tarawa text, 0 exceptions, and ready observation in 12610 ms.
+- Browser external requests: only Google Fonts, blocked with `net::ERR_NAME_NOT_RESOLVED`.
+
+Evidence:
+
+- Lifecycle: `.tarawa-run-evidence/4e4454b2-c0e9-455d-907f-7dce042ea753/lifecycle.jsonl`
+- Lifecycle SHA-256: `D85F2022BA84A60A4B6413ED9BD8DAFF8F9F2510733C23D7D5187F440E68EEBA`
+- Browser JSON: `protected-backups/2026-12-28-final-browser-qualification/browser-evidence.json`, SHA-256 `08100E0F929AE40137BB815303EA4D4408E3534992F6B10D4033F2B5092ECAE0`
+- Browser screenshot: `protected-backups/2026-12-28-final-browser-qualification/browser-ready.png`, SHA-256 `68A826E22D447D634C00DDE4CD5CBF7A045DC4FA0D3F5B87B5F02C6804CA8691`
+- Browser fixture: `protected-backups/2026-12-28-final-browser-qualification/browser-final.mjs`, SHA-256 `CF01B779A8D4086C42A84876F6345B3EAB550454D9D21822DE326FBFD4074C7B`
+
+Post-run cleanup:
+
+- Port 5433: closed.
+- Runner lock: absent.
+- Run-owned workspace: absent.
+- No run-owned `node`, `initdb`, `pg_ctl`, or `postgres` process remained beyond the original service snapshot.
+- Original `postgresql-x64-19` service: running PID 3924.
+- Legacy markerless directory: present and unmarked.
+- Existing APK: unchanged SHA-256 `F954D5FA978C2700A2DE569C4C235936B68306DF02A6631C1A42CD7A3FFBA3E6`.
+- No live Firebase operation, original database connection, real account, payment, deletion, ADB, physical-device, APK, deployment, or publication operation occurred.
+
+## Current Fresh-Run Readiness
+
+| Area | Recommendation |
+| --- | --- |
+| Actual synthetic browser execution | GO |
+| Mandatory integrated preflight | NO-GO for integrated success; browser/infrastructure passed, cluster initialization failed |
+| Complete synthetic integrated regression | NO-GO; stopped at initdb and no retry authorized |
+| Authentication and authorization security | NO-GO for complete integrated acceptance |
+| Isolated account deletion security | NO-GO for complete integrated acceptance |
+| Provider recovery and idempotency | NO-GO for complete integrated acceptance |
+| Concurrent worker reliability | NO-GO for complete integrated acceptance |
+| Firebase mock isolation | GO for tested browser/backend scope; live Firebase remains NO-GO |
+| Failure-evidence retention | PARTIAL: lifecycle/cleanup evidence retained, no test evidence produced |
+| Database isolation | NO-GO for complete cluster/startup acceptance |
+| PostgreSQL shutdown reliability | NO-GO for a new measurement; no cluster shutdown occurred |
+| Utah County synthetic ride functionality | NO-GO for complete integrated acceptance |
+| Kiribati synthetic ride functionality | NO-GO for complete integrated acceptance |
+| Prepare updated synthetic Android APK | NO-GO pending separate authorization |
+| Controlled physical Android testing | NO-GO |
+| Live Firebase integration | NO-GO |
+| Live account deletion | NO-GO |
+| Google Play internal testing | NO-GO |
+| Apple App Store publication | NO-GO |
+
 No integrated retry or source remediation is authorized by this milestone. Further changes and any new execution require separate explicit approval.

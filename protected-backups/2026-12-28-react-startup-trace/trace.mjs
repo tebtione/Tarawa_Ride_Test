@@ -1,0 +1,17 @@
+import fs from 'node:fs/promises';
+const evidenceFile = '.tarawa-browser-trace/evidence.json';
+const page = (await (await fetch('http://127.0.0.1:9222/json/list')).json()).find(t => t.type === 'page');
+if (!page) throw new Error('No page target');
+const ws = new WebSocket(page.webSocketDebuggerUrl);
+await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject});
+let id=1; const pending=new Map(); const network=[]; const logs=[]; const exceptions=[];
+ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result)}}else if(m.method==='Network.responseReceived'){network.push({url:m.params.response.url,status:m.params.response.status,mime:m.params.response.mimeType})}else if(m.method==='Network.loadingFailed'){network.push({url:m.params.response?.url||null,error:m.params.errorText,canceled:m.params.canceled})}else if(m.method==='Runtime.consoleAPICalled'){logs.push({type:m.params.type,args:m.params.args.map(a=>a.value??a.description??'')})}else if(m.method==='Runtime.exceptionThrown'){exceptions.push({text:m.params.exceptionDetails.text,description:m.params.exceptionDetails.exception?.description||null,stack:m.params.exceptionDetails.stackTrace||null})}};
+const command=(method,params={})=>new Promise((resolve,reject)=>{const n=id++;pending.set(n,{resolve,reject});ws.send(JSON.stringify({id:n,method,params}))});
+await command('Page.enable');await command('Runtime.enable');await command('Network.enable');await command('Page.navigate',{url:'http://127.0.0.1:4173/?trace='+Date.now()});
+await new Promise(r=>setTimeout(r,12000));
+const eval1=await command('Runtime.evaluate',{expression:`JSON.stringify({title:document.title,ready:document.readyState,root:!!document.querySelector('#root'),rootHtml:document.querySelector('#root')?.innerHTML.slice(0,1000)||'',rootChildren:document.querySelector('#root')?.childElementCount||0,bodyText:document.body?.innerText.slice(0,500)||'',scripts:[...document.scripts].map(s=>({src:s.src,type:s.type}))})`,returnByValue:true});
+const eval2=await command('Runtime.evaluate',{expression:`import('/src/main.tsx').then(()=>({ok:true,rootChildren:document.querySelector('#root')?.childElementCount||0})).catch(e=>({ok:false,error:e?.stack||String(e)}))`,awaitPromise:true,returnByValue:true});
+const screenshot=await command('Page.captureScreenshot',{format:'png',fromSurface:true});
+await fs.writeFile('.tarawa-browser-trace/synthetic-browser.png',Buffer.from(screenshot.data,'base64')); 
+const evidence={runId:'react-startup-trace',navigation:{ready:eval1.result.value?JSON.parse(eval1.result.value):null},directImport:eval2.result.value,network,logs,exceptions,screenshot:'synthetic-browser.png'};
+await fs.writeFile(evidenceFile,JSON.stringify(evidence,null,2));ws.close();console.log(JSON.stringify(evidence));
