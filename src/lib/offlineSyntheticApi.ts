@@ -11,6 +11,7 @@ import {
   DriverComplianceStatus,
   DriverRecord,
   PassengerComplianceStatus,
+  RideCancellationAuditRecord,
   RideRecord,
   UserProfile,
 } from '../types/domain.ts';
@@ -24,6 +25,7 @@ interface SyntheticState {
   version: 1;
   nextRideId: number;
   rides: RideRecord[];
+  cancellationEvents: RideCancellationAuditRecord[];
   driver: DriverRecord;
   passenger: UserProfile;
   documents: Array<Record<string, unknown>>;
@@ -44,6 +46,52 @@ export interface SyntheticApi {
   getState(): SyntheticState;
 }
 
+export type OfflineCancellationAuditStorageStatus =
+  | 'available'
+  | 'missing'
+  | 'invalid'
+  | 'duplicate'
+  | 'unavailable';
+
+export type OfflineCancellationAuditVerification =
+  | 'verified'
+  | 'missing'
+  | 'invalid'
+  | 'duplicate';
+
+export interface OfflineCancellationAuditEvidenceRecord {
+  eventId: string;
+  eventType: 'ride.cancelled';
+  rideId: number;
+  rideCode: string;
+  status: 'cancelled';
+  occurredAt: string;
+  actorRole: 'Synthetic passenger';
+}
+
+export interface OfflineCancellationAuditRideEvidence {
+  rideId: number | null;
+  rideCode: string | null;
+  status: 'cancelled';
+  cancelledAt: string | null;
+  recordCount: number;
+  validRecordCount: number;
+  invalidRecordCount: number;
+  duplicateRecordCount: number;
+  verification: OfflineCancellationAuditVerification;
+  records: OfflineCancellationAuditEvidenceRecord[];
+}
+
+export interface OfflineCancellationAuditEvidenceSnapshot {
+  storageStatus: OfflineCancellationAuditStorageStatus;
+  persistedEventCount: number | null;
+  invalidEventCount: number | null;
+  duplicateEventCount: number | null;
+  invalidCancelledRideCount: number;
+  cancelledRideCount: number;
+  rides: OfflineCancellationAuditRideEvidence[];
+}
+
 export function createInitialSyntheticState(): SyntheticState {
   const city = findSyntheticCity('KI', 1)!;
   const location = resolveSyntheticGps(city, 'driver');
@@ -51,6 +99,7 @@ export function createInitialSyntheticState(): SyntheticState {
     version: 1,
     nextRideId: 1,
     rides: [],
+    cancellationEvents: [],
     passenger: {
       id: 900001,
       uid: PASSENGER_UID,
@@ -126,6 +175,7 @@ export function advanceSyntheticRide(
       status,
       ...(status === 'in_progress' ? { pinVerifiedAt: now } : {}),
       ...(status === 'completed' ? { completedAt: now } : {}),
+      ...(status === 'cancelled' ? { cancelledAt: now } : {}),
     },
   };
 }
@@ -155,6 +205,18 @@ function validStoredState(value: unknown): value is SyntheticState {
   return state.version === 1 && Array.isArray(state.rides) && Boolean(state.driver) && Boolean(state.passenger);
 }
 
+function isRideCancellationAuditRecord(value: unknown): value is RideCancellationAuditRecord {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.eventId === 'string' &&
+    record.eventType === 'ride.cancelled' &&
+    Number.isInteger(record.rideId) &&
+    typeof record.rideCode === 'string' &&
+    record.status === 'cancelled' &&
+    typeof record.occurredAt === 'string' &&
+    typeof record.actorUid === 'string';
+}
+
 function normalizeState(value: unknown): SyntheticState {
   if (!validStoredState(value)) return createInitialSyntheticState();
   const initial = createInitialSyntheticState();
@@ -165,6 +227,9 @@ function normalizeState(value: unknown): SyntheticState {
     ...initial,
     ...value,
     rides,
+    cancellationEvents: Array.isArray(value.cancellationEvents)
+      ? value.cancellationEvents.filter(isRideCancellationAuditRecord)
+      : [],
     nextRideId: Math.max(
       Number.isInteger(value.nextRideId) ? value.nextRideId : 1,
       ...rides.map((ride) => ride.id + 1)
@@ -172,6 +237,251 @@ function normalizeState(value: unknown): SyntheticState {
     driver: { ...initial.driver, ...value.driver },
     passenger: { ...initial.passenger, ...value.passenger },
     documents: Array.isArray(value.documents) ? value.documents : [],
+  };
+}
+
+function isDiagnosticObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isValidDiagnosticTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+function emptyCancellationAuditEvidence(
+  storageStatus: OfflineCancellationAuditStorageStatus
+): OfflineCancellationAuditEvidenceSnapshot {
+  return {
+    storageStatus,
+    persistedEventCount: null,
+    invalidEventCount: null,
+    duplicateEventCount: null,
+    invalidCancelledRideCount: 0,
+    cancelledRideCount: 0,
+    rides: [],
+  };
+}
+
+export function readOfflineCancellationAuditEvidence(
+  suppliedStorage?: SyntheticStorage
+): OfflineCancellationAuditEvidenceSnapshot {
+  let storage = suppliedStorage;
+  if (!storage) {
+    try {
+      if (typeof window === 'undefined') {
+        return emptyCancellationAuditEvidence('unavailable');
+      }
+      storage = window.localStorage;
+    } catch {
+      return emptyCancellationAuditEvidence('unavailable');
+    }
+  }
+
+  let savedState: string | null;
+  try {
+    savedState = storage.getItem(STORAGE_KEY);
+  } catch {
+    return emptyCancellationAuditEvidence('unavailable');
+  }
+  if (savedState === null) {
+    return emptyCancellationAuditEvidence('missing');
+  }
+
+  let parsedState: unknown;
+  try {
+    parsedState = JSON.parse(savedState);
+  } catch {
+    return emptyCancellationAuditEvidence('invalid');
+  }
+  if (
+    !isDiagnosticObject(parsedState) ||
+    parsedState.version !== 1 ||
+    !Array.isArray(parsedState.rides)
+  ) {
+    return emptyCancellationAuditEvidence('invalid');
+  }
+
+  const rawCancelledRides: Record<string, unknown>[] = [];
+  for (const ride of parsedState.rides) {
+    if (isDiagnosticObject(ride) && ride.status === 'cancelled') {
+      rawCancelledRides.push(ride);
+    }
+  }
+  const cancelledRides = rawCancelledRides.map((ride) => {
+    const rideId = Number.isSafeInteger(ride.id) && Number(ride.id) > 0
+      ? Number(ride.id)
+      : null;
+    const expectedRideCode = rideId === null
+      ? null
+      : `OFF-${String(rideId).padStart(5, '0')}`;
+    const rideCode = ride.rideCode === expectedRideCode ? expectedRideCode : null;
+    const cancelledAt = isValidDiagnosticTimestamp(ride.cancelledAt)
+      ? ride.cancelledAt
+      : null;
+    return {
+      rideId,
+      rideCode,
+      cancelledAt,
+      invalid: rideId === null || rideCode === null || cancelledAt === null,
+    };
+  });
+  const invalidCancelledRideCount = cancelledRides.filter((ride) => ride.invalid).length;
+  const ridesById = new Map<number, typeof cancelledRides>();
+  for (const ride of cancelledRides) {
+    if (ride.rideId === null) continue;
+    ridesById.set(ride.rideId, [...(ridesById.get(ride.rideId) ?? []), ride]);
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(parsedState, 'cancellationEvents')) {
+    return {
+      ...emptyCancellationAuditEvidence('missing'),
+      invalidCancelledRideCount,
+      cancelledRideCount: cancelledRides.length,
+      rides: cancelledRides.map((ride) => ({
+        rideId: ride.rideId,
+        rideCode: ride.rideCode,
+        status: 'cancelled',
+        cancelledAt: ride.cancelledAt,
+        recordCount: 0,
+        validRecordCount: 0,
+        invalidRecordCount: 0,
+        duplicateRecordCount: 0,
+        verification: ride.invalid ? 'invalid' : 'missing',
+        records: [],
+      })),
+    };
+  }
+  if (!Array.isArray(parsedState.cancellationEvents)) {
+    return {
+      ...emptyCancellationAuditEvidence('invalid'),
+      invalidCancelledRideCount,
+      cancelledRideCount: cancelledRides.length,
+      rides: cancelledRides.map((ride) => ({
+        rideId: ride.rideId,
+        rideCode: ride.rideCode,
+        status: 'cancelled',
+        cancelledAt: ride.cancelledAt,
+        recordCount: 0,
+        validRecordCount: 0,
+        invalidRecordCount: 0,
+        duplicateRecordCount: 0,
+        verification: 'invalid',
+        records: [],
+      })),
+    };
+  }
+
+  const rawEvents = parsedState.cancellationEvents;
+  const classifiedEvents = rawEvents.map((value) => {
+    const record = isDiagnosticObject(value) ? value : null;
+    const rideId = record && Number.isSafeInteger(record.rideId) && Number(record.rideId) > 0
+      ? Number(record.rideId)
+      : null;
+    const eventId = record && typeof record.eventId === 'string'
+      ? record.eventId
+      : null;
+    const matchingRides = rideId === null ? [] : ridesById.get(rideId) ?? [];
+    const ride = matchingRides.length === 1 ? matchingRides[0] : null;
+    const cancellationEvent = isRideCancellationAuditRecord(value) ? value : null;
+    const isValidEvent = cancellationEvent !== null &&
+      ride !== null &&
+      !ride.invalid &&
+      cancellationEvent.eventId === `cancellation-${cancellationEvent.rideId}` &&
+      cancellationEvent.eventType === 'ride.cancelled' &&
+      cancellationEvent.status === 'cancelled' &&
+      cancellationEvent.rideCode === ride.rideCode &&
+      cancellationEvent.occurredAt === ride.cancelledAt &&
+      isValidDiagnosticTimestamp(cancellationEvent.occurredAt) &&
+      cancellationEvent.actorUid === PASSENGER_UID;
+
+    return {
+      rideId,
+      eventId,
+      valid: isValidEvent,
+      evidence: isValidEvent && cancellationEvent
+        ? {
+            eventId: cancellationEvent.eventId,
+            eventType: cancellationEvent.eventType,
+            rideId: cancellationEvent.rideId,
+            rideCode: cancellationEvent.rideCode,
+            status: cancellationEvent.status,
+            occurredAt: cancellationEvent.occurredAt,
+            actorRole: 'Synthetic passenger' as const,
+          }
+        : null,
+    };
+  });
+  const duplicateEventIndexes = new Set<number>();
+  for (const keyOf of [
+    (event: (typeof classifiedEvents)[number]) =>
+      event.rideId === null ? null : `ride:${event.rideId}`,
+    (event: (typeof classifiedEvents)[number]) =>
+      !event.eventId ? null : `event:${event.eventId}`,
+  ]) {
+    const seen = new Set<string>();
+    classifiedEvents.forEach((event, index) => {
+      const key = keyOf(event);
+      if (key === null) return;
+      if (seen.has(key)) {
+        duplicateEventIndexes.add(index);
+      } else {
+        seen.add(key);
+      }
+    });
+  }
+
+  const evidenceRides = cancelledRides.map((ride) => {
+    const related = classifiedEvents
+      .map((event, index) => ({ event, index }))
+      .filter(({ event }) => event.rideId === ride.rideId);
+    const validRelated = related.filter(({ event }) => event.valid);
+    const invalidRecordCount = related.length - validRelated.length;
+    const duplicateRecordCount = related.filter(({ index }) =>
+      duplicateEventIndexes.has(index)
+    ).length;
+    const hasDuplicateRide = ride.rideId !== null &&
+      (ridesById.get(ride.rideId)?.length ?? 0) > 1;
+    const verification: OfflineCancellationAuditVerification =
+      ride.invalid || hasDuplicateRide || invalidRecordCount > 0
+        ? 'invalid'
+        : related.length === 0
+          ? 'missing'
+          : duplicateRecordCount > 0
+            ? 'duplicate'
+            : validRelated.length === 1
+              ? 'verified'
+              : 'invalid';
+
+    return {
+      rideId: ride.rideId,
+      rideCode: ride.rideCode,
+      status: 'cancelled' as const,
+      cancelledAt: ride.cancelledAt,
+      recordCount: related.length,
+      validRecordCount: validRelated.length,
+      invalidRecordCount,
+      duplicateRecordCount,
+      verification,
+      records: validRelated.flatMap(({ event }) => event.evidence ? [event.evidence] : []),
+    };
+  });
+  const invalidEventCount = classifiedEvents.filter((event) => !event.valid).length;
+  const duplicateEventCount = duplicateEventIndexes.size;
+  const storageStatus: OfflineCancellationAuditStorageStatus =
+    invalidEventCount > 0 || invalidCancelledRideCount > 0
+      ? 'invalid'
+      : duplicateEventCount > 0
+        ? 'duplicate'
+        : 'available';
+
+  return {
+    storageStatus,
+    persistedEventCount: rawEvents.length,
+    invalidEventCount,
+    duplicateEventCount,
+    invalidCancelledRideCount,
+    cancelledRideCount: cancelledRides.length,
+    rides: evidenceRides,
   };
 }
 
@@ -244,9 +554,15 @@ function syntheticDriverVehicles(driver: DriverRecord) {
 
 export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): SyntheticApi {
   let storage = options.storage;
+  let hasPersistentStorage = Boolean(storage);
   if (!storage) {
     try {
-      storage = typeof window === 'undefined' ? createMemoryStorage() : window.localStorage;
+      if (typeof window === 'undefined') {
+        storage = createMemoryStorage();
+      } else {
+        storage = window.localStorage;
+        hasPersistentStorage = true;
+      }
     } catch {
       storage = createMemoryStorage();
     }
@@ -260,11 +576,14 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
     state = createInitialSyntheticState();
   }
 
-  const persist = () => {
+  const persist = (requirePersistentStorage = false): boolean => {
+    if (!storage) return false;
+    if (requirePersistentStorage && !hasPersistentStorage) return false;
     try {
-      storage?.setItem(STORAGE_KEY, JSON.stringify(state));
+      storage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return true;
     } catch {
-      // The in-memory workflow remains usable when browser storage is unavailable.
+      return false;
     }
   };
   const stamp = () => now().toISOString();
@@ -375,7 +694,12 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
       });
     }
     if (path === '/api/passenger/rides' && method === 'GET') {
-      return response({ rides: state.rides.filter((ride) => ride.passengerUid === PASSENGER_UID) });
+      const rides = state.rides.filter((ride) => ride.passengerUid === PASSENGER_UID);
+      const rideIds = new Set(rides.map((ride) => ride.id));
+      return response({
+        rides,
+        cancellationEvents: state.cancellationEvents.filter((event) => rideIds.has(event.rideId)),
+      });
     }
 
     if (path === '/api/driver/workspace' && method === 'GET') {
@@ -394,6 +718,8 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
       }
       const driverCity = findSyntheticCity(state.driver.countryCode, state.driver.cityId);
       const myTrips = state.rides.filter((ride) => ride.driverUid === DRIVER_UID);
+      const myTripIds = new Set(myTrips.map((ride) => ride.id));
+      const cancellationEvents = state.cancellationEvents.filter((event) => myTripIds.has(event.rideId));
       const openRequests = state.driver.isOnline
         ? state.rides.filter((ride) => ride.status === 'requested' && ride.countryCode === state.driver.countryCode && ride.cityId === state.driver.cityId)
           .map((ride) => ({
@@ -406,6 +732,7 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
         driver: state.driver,
         openRequests,
         myTrips,
+        cancellationEvents,
         myPayouts: [],
         documents: state.documents,
         compliance: makeDriverCompliance(state.driver),
@@ -624,6 +951,7 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
         reviewText: '',
         createdAt: requestTime,
         completedAt: null,
+        cancelledAt: null,
         driverLat: null,
         driverLng: null,
         driverHeading: null,
@@ -709,9 +1037,28 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
         if (currentRide.passengerUid !== PASSENGER_UID) return errorResponse('This ride does not belong to the synthetic passenger.', 403);
         const result = advanceSyntheticRide(currentRide, 'cancelled', requestTime);
         if ('error' in result) return errorResponse(result.error, 409);
+        const eventId = `cancellation-${currentRide.id}`;
+        if (state.cancellationEvents.some((event) => event.rideId === currentRide.id || event.eventId === eventId)) {
+          return errorResponse('This synthetic ride already has a cancellation audit record.', 409);
+        }
+        const cancellationEvent: RideCancellationAuditRecord = {
+          eventId,
+          eventType: 'ride.cancelled',
+          rideId: currentRide.id,
+          rideCode: currentRide.rideCode,
+          status: 'cancelled',
+          occurredAt: requestTime,
+          actorUid: currentRide.passengerUid,
+        };
+        const previousEvents = state.cancellationEvents;
         state.rides[rideIndex] = result.ride;
-        persist();
-        return response({ ride: result.ride });
+        state.cancellationEvents = [...previousEvents, cancellationEvent];
+        if (!persist(true)) {
+          state.rides[rideIndex] = currentRide;
+          state.cancellationEvents = previousEvents;
+          return errorResponse('Cancellation was not saved to local synthetic storage. Please retry.', 503);
+        }
+        return response({ ride: result.ride, cancellationEvent });
       }
       if (action === 'rate' && method === 'POST') {
         if (currentRide.status !== 'completed') return errorResponse('Only completed synthetic rides can be rated.', 409);

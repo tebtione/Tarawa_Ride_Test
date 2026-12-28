@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { navigateTopLevelMenu } from '../src/lib/topLevelNavigation.ts';
 
 const sourceUrl = (path) => new URL(path, import.meta.url);
 
@@ -56,4 +57,80 @@ test('narrow synthetic controls and vehicle labels can shrink and wrap', async (
   assert.match(passenger, /min-w-0 flex-1 text-sm font-semibold leading-snug[^\"]*whitespace-normal break-words/);
   assert.match(passenger, /text-xs text-slate-600 whitespace-normal break-words leading-snug/);
   assert.match(passenger, /text-\[11px\] text-emerald-700 font-medium whitespace-normal break-words leading-snug/);
+});
+
+test('pickup input stacks the GPS action on narrow layouts and retains its accessible value', async () => {
+  const passenger = await readSource('../src/components/PassengerView.tsx');
+  const sectionStart = passenger.indexOf('{/* Pickup & Destination Inputs */}');
+  const pickupStart = passenger.indexOf('<div className="flex flex-col gap-2 xl:flex-row">', sectionStart);
+  const destinationStart = passenger.indexOf('<div className="flex gap-2">', pickupStart);
+  assert.ok(sectionStart >= 0);
+  assert.ok(pickupStart > sectionStart);
+  assert.ok(destinationStart > pickupStart);
+
+  const pickupRow = passenger.slice(pickupStart, destinationStart);
+  assert.match(pickupRow, /className="relative min-w-0 xl:flex-1"/);
+  assert.match(pickupRow, /value=\{pickupQuery\}/);
+  assert.match(pickupRow, /setPickupQuery\(e\.target\.value\)/);
+  assert.match(pickupRow, /aria-label=\{t\(language, 'pickupPlaceholder'\)\}/);
+  assert.match(pickupRow, /className="h-11 w-full xl:w-auto[^"]*justify-center[^"]*xl:shrink-0"/);
+  assert.match(pickupRow, /OFFLINE_SYNTHETIC \? 'Use Synthetic GPS'/);
+
+  const destinationEnd = passenger.indexOf('{/* Destination Confirmation Status Pill */}', destinationStart);
+  assert.ok(destinationEnd > destinationStart);
+  const destinationRow = passenger.slice(destinationStart, destinationEnd);
+  assert.match(destinationRow, /value=\{dropoffQuery\}/);
+  assert.match(destinationRow, /Pin on Map/);
+});
+
+test('top-level navigation resets scroll only when changing menus', () => {
+  const actions = [];
+  let activeMenu = 'home';
+  const setMenu = (menu) => {
+    activeMenu = menu;
+    actions.push(`menu:${menu}`);
+  };
+  const scrollToTop = () => actions.push('scroll:top');
+
+  navigateTopLevelMenu(activeMenu, 'activity', setMenu, scrollToTop);
+  assert.deepEqual(actions, ['scroll:top', 'menu:activity']);
+
+  actions.length = 0;
+  navigateTopLevelMenu(activeMenu, 'activity', setMenu, scrollToTop);
+  assert.deepEqual(actions, ['menu:activity']);
+});
+
+test('all top-level routes use the scroll-reset navigation handler', async () => {
+  const app = await readSource('../src/App.tsx');
+  assert.match(
+    app,
+    /navigateTopLevelMenu\(activeMenu, menu, setActiveMenu, \(\) => window\.scrollTo\(0, 0\)\)/
+  );
+  assert.match(app, /handleNavigateMenu\('activity'\)/);
+  assert.match(app, /handleNavigateMenu\('home'\)/);
+  assert.match(app, /onClick=\{\(\) => handleNavigateMenu\(key\)\}/);
+  assert.doesNotMatch(app, /setActiveMenu\(['"](?:home|activity|account)['"]\)/);
+});
+
+test('cancellation confirmation is a visible live status and Activity uses its audit time', async () => {
+  const [passenger, activity, driver] = await Promise.all([
+    readSource('../src/components/PassengerView.tsx'),
+    readSource('../src/components/ActivityView.tsx'),
+    readSource('../src/components/DriverView.tsx'),
+  ]);
+  assert.match(passenger, /role="status"[\s\S]*?aria-live="polite"[\s\S]*?aria-atomic="true"/);
+  assert.match(
+    passenger,
+    /cancellationNoticeRef\.current\?\.scrollIntoView\(\{ behavior: 'auto', block: 'start' \}\)/
+  );
+  assert.match(passenger, /role="alert"[\s\S]*?aria-live="assertive"[\s\S]*?cancellationError/);
+  assert.match(activity, /setCancellationEvents\(Array\.isArray\(data\.cancellationEvents\)/);
+  assert.match(activity, /r\.cancelledAt/);
+  assert.match(activity, /eventId/);
+  assert.match(
+    driver,
+    /const activeTrip = myTrips\.find\(\(r\) => \['accepted', 'arriving', 'in_progress'\]\.includes\(r\.status\)\) \|\| null/
+  );
+  assert.match(driver, /return \(\) => window\.clearInterval\(heartbeat\)/);
+  assert.match(driver, /return \(\) => clearInterval\(timer\)/);
 });

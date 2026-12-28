@@ -170,12 +170,23 @@ export interface RideRecord {
   reviewText: string;
   createdAt: string;
   completedAt: string | null;
+  cancelledAt?: string | null;
   driverLat?: number | null;
   driverLng?: number | null;
   driverHeading?: number | null;
   driverVehicle?: string | null;
   driverPlate?: string | null;
   distanceFromDriverKm?: number | null;
+}
+
+export interface RideCancellationAuditRecord {
+  eventId: string;
+  eventType: 'ride.cancelled';
+  rideId: number;
+  rideCode: string;
+  status: 'cancelled';
+  occurredAt: string;
+  actorUid: string;
 }
 
 export interface RideMessage {

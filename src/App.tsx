@@ -22,6 +22,7 @@ import {
   DEFAULT_LOCATION_SIMULATION_SETTINGS,
   LocationSimulationSettings,
 } from './lib/locationSimulation.ts';
+import { navigateTopLevelMenu } from './lib/topLevelNavigation.ts';
 import {
   CityConfig,
   CommissionRule,
@@ -180,10 +181,16 @@ function MeridianShell({
   const [activityTab, setActivityTab] = useState<ActivitySubTab>('trips');
   const [accountSubView, setAccountSubView] = useState<AccountSubView>('overview');
 
+  const handleNavigateMenu = (menu: MainMenu) => {
+    navigateTopLevelMenu(activeMenu, menu, setActiveMenu, () => window.scrollTo(0, 0));
+    if (menu === 'account') {
+      setAccountSubView('overview');
+    }
+  };
+
   useEffect(() => {
     if (autoOpenDeleteAccount) {
-      setActiveMenu('account');
-      setAccountSubView('overview');
+      handleNavigateMenu('account');
     }
   }, [autoOpenDeleteAccount]);
   const [pendingRedeemPoints, setPendingRedeemPoints] = useState<{
@@ -288,7 +295,7 @@ function MeridianShell({
 
   useEffect(() => {
     if (installPromptInfo.mode === 'driver') {
-      setActiveMenu('home');
+      handleNavigateMenu('home');
       setHomeMode('driver');
     }
   }, [installPromptInfo.mode]);
@@ -742,13 +749,6 @@ function MeridianShell({
     }
   };
 
-  const handleNavigateMenu = (menu: MainMenu) => {
-    setActiveMenu(menu);
-    if (menu === 'account') {
-      setAccountSubView('overview');
-    }
-  };
-
   const hasGoogleKey = Boolean(MAPS_API_KEY) && !quotaExceeded;
   const effectiveMapProvider: 'google' | 'osm_offline' = quotaExceeded ? 'osm_offline' : mapProvider;
 
@@ -1093,11 +1093,11 @@ function MeridianShell({
                 onNavigateToActivity={(tab) => {
                   if (tab === 'trips' || tab === 'rewards') {
                     setActivityTab(tab);
-                    setActiveMenu('activity');
+                    handleNavigateMenu('activity');
                   } else if (tab === 'driver') {
                     setHomeMode('driver');
                   } else {
-                    setActiveMenu('activity');
+                    handleNavigateMenu('activity');
                   }
                 }}
               />
@@ -1130,12 +1130,12 @@ function MeridianShell({
             wsEvents={wsEvent}
             onGoHome={(mode) => {
               if (mode) setHomeMode(mode);
-              setActiveMenu('home');
+              handleNavigateMenu('home');
             }}
             onApplyRewardToHome={(points, usdValue) => {
               setPendingRedeemPoints({ points, usdValue });
               setHomeMode('passenger');
-              setActiveMenu('home');
+              handleNavigateMenu('home');
             }}
           />
         ) : (

@@ -196,6 +196,9 @@ export function PassengerView({
   const [ratingError, setRatingError] = useState<string | null>(null);
   const [bookingBusy, setBookingBusy] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [cancellationConfirmation, setCancellationConfirmation] = useState<string | null>(null);
+  const [cancellationError, setCancellationError] = useState<string | null>(null);
+  const cancellationNoticeRef = useRef<HTMLDivElement | null>(null);
   const [lastPaymentReceipt, setLastPaymentReceipt] = useState<{
     transactionRef: string;
     paymentMethod: string;
@@ -213,6 +216,11 @@ export function PassengerView({
   const manualPickupSetRef = useRef(false);
   const wasSimulationActiveRef = useRef(false);
   const [passengerPhone, setPassengerPhone] = useState(profile?.phone || '');
+
+  useEffect(() => {
+    if (!cancellationConfirmation && !cancellationError) return;
+    cancellationNoticeRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' });
+  }, [cancellationConfirmation, cancellationError]);
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [phoneSavedMsg, setPhoneSavedMsg] = useState<string | null>(null);
   const [showQrModal, setShowQrModal] = useState(false);
@@ -1120,19 +1128,29 @@ export function PassengerView({
   };
 
   const handleCancelRide = async (rideId: number) => {
+    setCancellationConfirmation(null);
+    setCancellationError(null);
     try {
       const res = await authFetch(`/api/rides/${rideId}/cancel`, { method: 'POST' });
       const data = await res.json().catch(() => ({}));
-      if (res.ok) {
+      if (res.ok && data.ride) {
         setActiveRide(null);
         setMyRides((prev) => prev.map((r) => (r.id === rideId ? data.ride : r)));
-        setFeedbackMsg('Ride request cancelled.');
+        setFeedbackMsg(null);
+        setCancellationError(null);
+        setCancellationConfirmation(
+          `Ride ${data.ride.rideCode} was cancelled and saved to synthetic Activity.`
+        );
         void loadRewards();
       } else {
-        setFeedbackMsg(data.error || 'Unable to cancel this ride right now.');
+        setFeedbackMsg(null);
+        setCancellationConfirmation(null);
+        setCancellationError(data.error || 'Unable to cancel this ride right now.');
       }
     } catch {
-      setFeedbackMsg('Network issue while cancelling ride. Please try again.');
+      setFeedbackMsg(null);
+      setCancellationConfirmation(null);
+      setCancellationError('Network issue while cancelling ride. Please try again.');
     }
   };
 
@@ -1349,6 +1367,33 @@ export function PassengerView({
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-3 pb-5">
+      <div
+        ref={cancellationNoticeRef}
+        className={
+          cancellationError
+            ? 'mb-4 rounded-xl border border-red-300 bg-red-50 p-3 text-sm font-semibold text-red-950 dark:border-red-800 dark:bg-red-950/40 dark:text-red-100'
+            : cancellationConfirmation
+              ? 'mb-4 rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-sm font-semibold text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100'
+              : 'sr-only'
+        }
+      >
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className={cancellationConfirmation ? '' : 'sr-only'}
+        >
+          {cancellationConfirmation}
+        </div>
+        <div
+          role="alert"
+          aria-live="assertive"
+          aria-atomic="true"
+          className={cancellationError ? '' : 'sr-only'}
+        >
+          {cancellationError}
+        </div>
+      </div>
       {/* Compact Passenger Region & Emergency Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-slate-200 dark:border-slate-800">
         <div className="flex flex-wrap items-center gap-3 min-w-0">
@@ -1919,8 +1964,8 @@ export function PassengerView({
 
                 {/* Pickup & Destination Inputs */}
                 <div className="relative space-y-2.5">
-                  <div className="flex gap-2">
-                    <div className="relative flex-1">
+                  <div className="flex flex-col gap-2 xl:flex-row">
+                    <div className="relative min-w-0 xl:flex-1">
                       <MapPin className="w-4 h-4 text-teal-700 absolute left-3 top-3.5" />
                       <input
                         value={pickupQuery}
@@ -1929,6 +1974,7 @@ export function PassengerView({
                           setPickupQuery(e.target.value);
                           setActiveSearchField('pickup');
                         }}
+                        aria-label={t(language, 'pickupPlaceholder')}
                         placeholder={t(language, 'pickupPlaceholder')}
                         className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600"
                       />
@@ -1937,7 +1983,7 @@ export function PassengerView({
                       type="button"
                       onClick={handleUseGps}
                       aria-label="Use Synthetic GPS"
-                      className="h-11 px-2 sm:px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                      className="h-11 w-full xl:w-auto px-2 sm:px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center justify-center gap-1.5 whitespace-nowrap xl:shrink-0"
                     >
                       <Compass className="w-4 h-4 text-teal-700" />
                       <span>{OFFLINE_SYNTHETIC ? 'Use Synthetic GPS' : t(language, 'useGps')}</span>

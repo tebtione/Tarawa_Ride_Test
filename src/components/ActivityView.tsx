@@ -13,9 +13,11 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
+import { OfflineCancellationAuditDiagnostics } from './OfflineCancellationAuditDiagnostics.tsx';
 import { formatMoney, formatRideFare } from '../lib/pricing.ts';
 import {
   CountryConfig,
+  RideCancellationAuditRecord,
   RewardsSummary,
   RideRecord,
 } from '../types/domain.ts';
@@ -46,6 +48,8 @@ const PROGRESS_WIDTH_STEPS = [
   'w-full',
 ] as const;
 
+const OFFLINE_SYNTHETIC_BUILD = import.meta.env.VITE_TARAWA_OFFLINE_SYNTHETIC === 'true';
+
 function getProgressWidthClass(pct: number): string {
   const clamped = Math.max(0, Math.min(100, pct));
   const idx = Math.min(PROGRESS_WIDTH_STEPS.length - 1, Math.round(clamped / 10));
@@ -63,6 +67,7 @@ export function ActivityView({
 }: ActivityViewProps) {
   const { firebaseUser, authFetch } = useAuth();
   const [myRides, setMyRides] = useState<RideRecord[]>([]);
+  const [cancellationEvents, setCancellationEvents] = useState<RideCancellationAuditRecord[]>([]);
   const [ridesLoading, setRidesLoading] = useState(true);
   const [rewards, setRewards] = useState<RewardsSummary | null>(null);
   const [rewardsLoading, setRewardsLoading] = useState(true);
@@ -73,6 +78,10 @@ export function ActivityView({
   const [submittingRating, setSubmittingRating] = useState(false);
   const [ratingError, setRatingError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const cancellationEventsByRideId = new Map<number, RideCancellationAuditRecord>();
+  for (const event of cancellationEvents) {
+    cancellationEventsByRideId.set(event.rideId, event);
+  }
 
   const loadRides = useCallback(async () => {
     if (!firebaseUser) return;
@@ -81,6 +90,7 @@ export function ActivityView({
       if (res.ok) {
         const data = await res.json();
         setMyRides(data.rides || []);
+        setCancellationEvents(Array.isArray(data.cancellationEvents) ? data.cancellationEvents : []);
       }
     } catch {
       // Keep previous list on transient error
@@ -222,6 +232,8 @@ export function ActivityView({
         </div>
       )}
 
+      {OFFLINE_SYNTHETIC_BUILD && <OfflineCancellationAuditDiagnostics />}
+
       {/* TAB 1: TRIPS & RECEIPTS */}
       {activeTab === 'trips' && (
         <div className="space-y-6">
@@ -362,13 +374,23 @@ export function ActivityView({
                         )}
                         <span aria-hidden="true">·</span>
                         <span>
-                          {new Date(r.createdAt).toLocaleDateString(undefined, {
+                          {new Date(
+                            cancellationEventsByRideId.get(r.id)?.occurredAt ??
+                              r.cancelledAt ??
+                              r.createdAt
+                          ).toLocaleDateString(undefined, {
                             month: 'short',
                             day: 'numeric',
                             hour: '2-digit',
                             minute: '2-digit',
                           })}
                         </span>
+                        {cancellationEventsByRideId.get(r.id) && (
+                          <span className="sr-only">
+                            Synthetic cancellation event{' '}
+                            {cancellationEventsByRideId.get(r.id)?.eventId}.
+                          </span>
+                        )}
                       </div>
                       <p className="text-sm font-semibold text-slate-950 dark:text-white truncate">
                         {r.dropoffAddress}

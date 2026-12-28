@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createOfflineSyntheticApi } from '../src/lib/offlineSyntheticApi.ts';
+import {
+  createInitialSyntheticState,
+  createOfflineSyntheticApi,
+} from '../src/lib/offlineSyntheticApi.ts';
 import {
   findSyntheticCity,
   isSyntheticLocationInArea,
@@ -13,23 +16,41 @@ import {
 import { COUNTRY_FORMATS } from '../src/lib/countryFormats.ts';
 import { calculateFareBreakdown, formatRideFare, haversineKm } from '../src/lib/pricing.ts';
 
-function createTestApi() {
+function createTestApiHarness() {
   const values = new Map();
   let timestamp = 0;
-  const api = createOfflineSyntheticApi({
-    storage: {
-      getItem: (key) => values.get(key) ?? null,
-      setItem: (key, value) => values.set(key, value),
+  let failStorageWrites = false;
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => {
+      if (failStorageWrites) throw new Error('Synthetic test storage write failure.');
+      values.set(key, value);
     },
-    now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, timestamp++)),
-  });
-  return async (path, method = 'GET', body) => {
+  };
+  const now = () => new Date(Date.UTC(2026, 0, 1, 0, 0, timestamp++));
+  const createApi = () => createOfflineSyntheticApi({ storage, now });
+  let api = createApi();
+  const request = async (path, method = 'GET', body) => {
     const response = await api.handle(path, {
       method,
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     return { status: response.status, body: await response.json() };
   };
+  return {
+    request,
+    reopen() {
+      api = createApi();
+      return request;
+    },
+    setStorageWriteFailure(fail) {
+      failStorageWrites = fail;
+    },
+  };
+}
+
+function createTestApi() {
+  return createTestApiHarness().request;
 }
 
 async function setDriverOnline(request, countryCode = 'KI', cityId = 1) {
@@ -306,6 +327,116 @@ test('synthetic rides can be cancelled before pickup but not after the trip star
   assert.equal(workspace.body.myTrips[0].status, 'in_progress');
   assert.equal(workspace.body.myTrips[0].paymentStatus, 'simulated');
   assert.equal(workspace.body.driver.availableBalanceUsd, 0);
+  assert.deepEqual((await request('/api/passenger/rides')).body.cancellationEvents, []);
+});
+
+test('cancellation audit stays unique and consistent across passenger, driver, and API reload', async () => {
+  const harness = createTestApiHarness();
+  const { request } = harness;
+  await setDriverOnline(request);
+  const created = await requestRide(request);
+  const rideId = created.body.ride.id;
+  await request(`/api/driver/rides/${rideId}/accept`, 'POST');
+  await request(`/api/driver/rides/${rideId}/status`, 'POST', { status: 'arriving' });
+
+  const cancelled = await request(`/api/rides/${rideId}/cancel`, 'POST');
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.body.ride.status, 'cancelled');
+  assert.equal(cancelled.body.ride.paymentStatus, 'simulated');
+  assert.ok(cancelled.body.ride.cancelledAt);
+
+  const event = cancelled.body.cancellationEvent;
+  assert.deepEqual(event, {
+    eventId: `cancellation-${rideId}`,
+    eventType: 'ride.cancelled',
+    rideId,
+    rideCode: created.body.ride.rideCode,
+    status: 'cancelled',
+    occurredAt: cancelled.body.ride.cancelledAt,
+    actorUid: 'synthetic-offline-user',
+  });
+
+  const duplicate = await request(`/api/rides/${rideId}/cancel`, 'POST');
+  assert.equal(duplicate.status, 409);
+
+  const passengerHistory = await request('/api/passenger/rides');
+  assert.equal(passengerHistory.body.rides.length, 1);
+  assert.equal(passengerHistory.body.rides[0].status, 'cancelled');
+  assert.deepEqual(passengerHistory.body.cancellationEvents, [event]);
+
+  const driverHistory = await request('/api/driver/workspace?countryCode=KI&cityId=1');
+  assert.equal(driverHistory.body.myTrips[0].status, 'cancelled');
+  assert.equal(driverHistory.body.myTrips[0].cancelledAt, event.occurredAt);
+  assert.deepEqual(driverHistory.body.cancellationEvents, [event]);
+  assert.equal(driverHistory.body.driver.availableBalanceUsd, 0);
+
+  const reloadedRequest = harness.reopen();
+  const reloadedHistory = await reloadedRequest('/api/passenger/rides');
+  assert.equal(reloadedHistory.body.rides.length, 1);
+  assert.equal(reloadedHistory.body.rides[0].status, 'cancelled');
+  assert.deepEqual(reloadedHistory.body.cancellationEvents, [event]);
+});
+
+test('failed cancellation persistence returns an error and rolls back state and audit event', async () => {
+  const harness = createTestApiHarness();
+  const { request } = harness;
+  const created = await requestRide(request);
+  const rideId = created.body.ride.id;
+
+  harness.setStorageWriteFailure(true);
+  const cancelled = await request(`/api/rides/${rideId}/cancel`, 'POST');
+  assert.equal(cancelled.status, 503);
+  assert.match(cancelled.body.error, /not saved to local synthetic storage/i);
+
+  harness.setStorageWriteFailure(false);
+  const history = await request('/api/passenger/rides');
+  assert.equal(history.body.rides[0].status, 'requested');
+  assert.deepEqual(history.body.cancellationEvents, []);
+
+  const reloadedRequest = harness.reopen();
+  const reloadedHistory = await reloadedRequest('/api/passenger/rides');
+  assert.equal(reloadedHistory.body.rides[0].status, 'requested');
+  assert.deepEqual(reloadedHistory.body.cancellationEvents, []);
+
+  const retry = await reloadedRequest(`/api/rides/${rideId}/cancel`, 'POST');
+  assert.equal(retry.status, 200);
+  const recoveredHistory = await reloadedRequest('/api/passenger/rides');
+  assert.equal(recoveredHistory.body.rides.length, 1);
+  assert.equal(recoveredHistory.body.rides[0].status, 'cancelled');
+  assert.equal(recoveredHistory.body.cancellationEvents.length, 1);
+});
+
+test('cancellation fails closed when only memory fallback storage is available', async () => {
+  const api = createOfflineSyntheticApi();
+  const request = async (path, method = 'GET', body) => {
+    const response = await api.handle(path, {
+      method,
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const created = await requestRide(request);
+
+  const cancelled = await request(`/api/rides/${created.body.ride.id}/cancel`, 'POST');
+  assert.equal(cancelled.status, 503);
+  assert.match(cancelled.body.error, /not saved to local synthetic storage/i);
+
+  const history = await request('/api/passenger/rides');
+  assert.equal(history.body.rides[0].status, 'requested');
+  assert.deepEqual(history.body.cancellationEvents, []);
+});
+
+test('legacy synthetic state without cancellation events remains readable', () => {
+  const legacyState = createInitialSyntheticState();
+  delete legacyState.cancellationEvents;
+  const api = createOfflineSyntheticApi({
+    storage: {
+      getItem: () => JSON.stringify(legacyState),
+      setItem: () => {},
+    },
+  });
+
+  assert.deepEqual(api.getState().cancellationEvents, []);
 });
 
 test('synthetic GPS is deterministic and requests outside selected service areas fail closed', async () => {
