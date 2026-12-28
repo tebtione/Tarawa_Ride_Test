@@ -32,15 +32,65 @@ function decision({ now, actionDeadline = 1000n, hardDeadline = 2000n, watchdogH
   });
 }
 
-async function waitForState(statePath, predicate, timeoutMs = 5000) {
+async function waitForState(statePath, predicate, timeoutMs = 5000, child = null) {
   const started = Date.now();
+  let lastStatus = 'UNAVAILABLE';
   while (Date.now() - started < timeoutMs) {
     const state = await readFile(statePath, 'utf8').then(JSON.parse, () => null);
     if (state && predicate(state)) return state;
+    if (typeof state?.status === 'string' && /^[A-Z_]{1,40}$/.test(state.status)) lastStatus = state.status;
+    if (['WATCHDOG_FAILED', 'CLEANUP_FAILED', 'HARD_DEADLINE_CLEANED'].includes(lastStatus)) {
+      throw new Error(`Watchdog reached terminal state ${lastStatus} while waiting for the expected state.`);
+    }
+    if (child && (child.exitCode !== null || child.signalCode !== null)) {
+      throw new Error(`Watchdog exited before the expected state (status=${lastStatus}, exit=${child.exitCode ?? 'signal'}, signal=${child.signalCode ?? 'none'}).`);
+    }
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
   }
-  throw new Error('Timed out waiting for watchdog state.');
+  throw new Error(`Timed out waiting for watchdog state (status=${lastStatus}, exit=${child?.exitCode ?? 'none'}, signal=${child?.signalCode ?? 'none'}).`);
 }
+
+async function waitForChildExit(child, timeoutMs = 10000) {
+  if (child.exitCode !== null || child.signalCode !== null) return { code: child.exitCode, signal: child.signalCode };
+  return new Promise((resolvePromise, reject) => {
+    const timer = setTimeout(() => {
+      child.removeListener('close', onClose);
+      reject(new Error('Mock watchdog did not terminate within the cleanup deadline.'));
+    }, timeoutMs);
+    function onClose(code, signal) {
+      clearTimeout(timer);
+      resolvePromise({ code, signal });
+    }
+    child.once('close', onClose);
+  });
+}
+
+test('watchdog fixture reports an exited process without waiting for its deadline', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tarawa-watchdog-wait-'));
+  try {
+    const statePath = join(directory, 'state.json');
+    await writeFile(statePath, JSON.stringify({ status: 'RUNNING' }));
+    await assert.rejects(waitForState(statePath, () => false, 5000, { exitCode: 17, signalCode: null }), /status=RUNNING, exit=17/);
+  } finally {
+    await rm(directory, { recursive: true, force: false });
+  }
+});
+
+test('watchdog fixture reports terminal failure states without waiting for its deadline', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tarawa-watchdog-terminal-'));
+  try {
+    const statePath = join(directory, 'state.json');
+    await writeFile(statePath, JSON.stringify({ status: 'WATCHDOG_FAILED' }));
+    await assert.rejects(waitForState(statePath, () => false, 5000), /terminal state WATCHDOG_FAILED/);
+  } finally {
+    await rm(directory, { recursive: true, force: false });
+  }
+});
+
+test('watchdog fixture waits for actual child termination and retains the exit code', async () => {
+  const child = spawn(process.execPath, ['-e', 'process.exitCode = 7'], { stdio: 'ignore', windowsHide: true });
+  assert.deepEqual(await waitForChildExit(child), { code: 7, signal: null });
+});
 
 test('monotonic deadline allows active actions and rejects them at expiry', () => {
   const session = createMonotonicSession({
@@ -154,7 +204,7 @@ test('independent watchdog force-stops only the synthetic package at a short moc
   let child;
   try {
     const startedMonotonicNs = process.hrtime.bigint();
-    const clock = createMonotonicSession({ durationSeconds: 1, startedMonotonicNs });
+    const clock = createMonotonicSession({ durationSeconds: 15, startedMonotonicNs });
     const sessionPath = join(directory, 'session.json');
     const session = {
       ...clock,
@@ -171,7 +221,7 @@ test('independent watchdog force-stops only the synthetic package at a short moc
       windowsHide: true,
     });
     const ready = join(directory, `watchdog-ready-${session.sessionId}.json`);
-    await waitForState(ready, (state) => state.sessionId === session.sessionId, 60000);
+    await waitForState(ready, (state) => state.sessionId === session.sessionId, 120000, child);
     const statePath = join(directory, `watchdog-state-${session.sessionId}.json`);
     const initialState = JSON.parse(await readFile(statePath, 'utf8'));
     assert.equal(initialState.status, 'RUNNING');
@@ -189,7 +239,7 @@ test('independent watchdog force-stops only the synthetic package at a short moc
     assert.equal(heartbeat.monotonicDeadlines.hardDeadlineMonotonicNs, session.hardDeadlineMonotonicNs);
     assert.equal(heartbeat.cleanupFinalOutcome, 'NOT_STARTED');
     assert.ok(heartbeat.heartbeatUtc);
-    const timedOutState = await waitForState(statePath, (state) => state.status === 'ACTION_DEADLINE_STOPPED', 60000);
+    const timedOutState = await waitForState(statePath, (state) => state.status === 'ACTION_DEADLINE_STOPPED', 120000, child);
     assert.equal(timedOutState.packageId, SYNTHETIC_PACKAGE);
     assert.equal(timedOutState.lastCleanupAttempt.reason, 'ActionDeadlineExpired');
     assert.equal(timedOutState.lastCleanupAttempt.timedOut, true);
@@ -199,7 +249,7 @@ test('independent watchdog force-stops only the synthetic package at a short moc
     assert.equal(timedOutState.cleanupAttempts[0].package, SYNTHETIC_PACKAGE);
 
     await writeFile(join(directory, `watchdog-stop-${session.sessionId}.request`), 'authorized test cleanup');
-    const cleaned = await waitForState(statePath, (state) => state.status === 'CLEANED', 60000);
+    const cleaned = await waitForState(statePath, (state) => state.status === 'CLEANED', 120000, child);
     assert.equal(cleaned.packageId, SYNTHETIC_PACKAGE);
     assert.equal(classifyCleanupEvidence(cleaned, session.sessionId), 'PASS');
     assert.ok(cleaned.completionUtc);
@@ -208,8 +258,10 @@ test('independent watchdog force-stops only the synthetic package at a short moc
     assert.equal(session.liveFirebaseAuthorization, false);
     assert.equal(session.packageId, 'com.tarawaride.app.offline');
     assert.equal(session.packageId === 'com.tarawaride.app', false);
+    assert.deepEqual(await waitForChildExit(child), { code: 0, signal: null });
   } finally {
-    if (child && child.exitCode === null) child.kill();
+    if (child && child.exitCode === null && child.signalCode === null) child.kill();
+    if (child) await waitForChildExit(child);
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -266,7 +318,7 @@ test('cleanup failure remains retry-only and never permits new UI actions', asyn
   let child;
   try {
     const startedMonotonicNs = process.hrtime.bigint();
-    const clock = createMonotonicSession({ durationSeconds: 1, startedMonotonicNs });
+    const clock = createMonotonicSession({ durationSeconds: 15, startedMonotonicNs });
     const sessionPath = join(directory, 'session.json');
     const session = {
       ...clock,

@@ -1,0 +1,4 @@
+{"runId":"c91b2a89-e41b-4976-a726-259a5c3a36fd","stage":"runner","status":"started","utc":"2026-12-28T03:56:29.398Z"}
+{"runId":"c91b2a89-e41b-4976-a726-259a5c3a36fd","stage":"offline-test-process","status":"started","utc":"2026-12-28T03:56:29.401Z","profile":"serial","focused":true}
+{"runId":"c91b2a89-e41b-4976-a726-259a5c3a36fd","stage":"offline-test-process","status":"completed","utc":"2026-12-28T03:57:09.050Z","exitCode":0}
+{"runId":"c91b2a89-e41b-4976-a726-259a5c3a36fd","stage":"offline-runner","status":"completed","utc":"2026-12-28T03:57:09.051Z","exitCode":0}

@@ -87,8 +87,11 @@ export function assertSyntheticDatabaseTarget(env: Record<string, string | undef
   const runId = env.TARAWA_DATABASE_RUN_ID!;
   const clusterDirectory = path.resolve(env.TARAWA_DATABASE_CLUSTER_DIR || '');
   const normalizedClusterPath = clusterDirectory.replace(/\\/g, '/').toLowerCase();
-  if (!path.isAbsolute(env.TARAWA_DATABASE_CLUSTER_DIR || '') || !normalizedClusterPath.includes(`tarawaridesynthetic-${runId.toLowerCase()}`)) {
-    failClosed('cluster directory does not identify this synthetic run.');
+  if (!path.isAbsolute(env.TARAWA_DATABASE_CLUSTER_DIR || '') || !normalizedClusterPath.includes(`.tarawa-independent-synthetic/${runId.toLowerCase()}`)) {
+    failClosed('cluster directory does not identify the independent synthetic workspace for this run.');
+  }
+  if (normalizedClusterPath.includes('tarawaridesynthetic-')) {
+    failClosed('legacy temp synthetic workspace is prohibited.');
   }
 
   return { url: isolatedUrl.toString(), host: '127.0.0.1', port, database, username, runId, clusterDirectory };

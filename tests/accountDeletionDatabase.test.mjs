@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import test from 'node:test';
+import { runSynchronizedWorkers } from './accountDeletionWorkerBarrier.mjs';
 import {
   accountDeletionAccessAllowed,
 } from '../src/lib/accountDeletionAccess.ts';
@@ -46,6 +47,7 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
   const encryptionKey = Buffer.from(process.env.ACCOUNT_DELETION_TEST_KEY || '', 'base64');
   assert.equal(encryptionKey.length, 32, 'synthetic deletion key must be 32 bytes');
   const pool = new pg.Pool({ connectionString, max: 8, connectionTimeoutMillis: 3000 });
+  suite.after(async () => pool.end());
   const mockKey = encryptionKey.toString('base64');
   const proof = await pool.query(`
     SELECT current_database() AS database, inet_server_addr()::text AS address,
@@ -154,8 +156,6 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
     };
   }
 
-  suite.after(async () => pool.end());
-
   await suite.test('ownership, stale authentication, and failed DB connection fail closed', async () => {
     const account = await createAccount({ google: false });
     await assert.rejects(beginAccountDeletion(pool, requestInput(account, { authenticatedUid: 'different-account' })), /ownership/i);
@@ -197,6 +197,7 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
     const sessionId = `synthetic-session-${randomUUID()}`;
     const previousEnv = {
       DATABASE_URL: process.env.DATABASE_URL,
+      TARAWA_ISOLATED_DATABASE_URL: process.env.TARAWA_ISOLATED_DATABASE_URL,
       SQL_HOST: process.env.SQL_HOST,
       SQL_PORT: process.env.SQL_PORT,
       SQL_USER: process.env.SQL_USER,
@@ -210,6 +211,7 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
       PGSSLMODE: process.env.PGSSLMODE,
     };
     process.env.DATABASE_URL = connectionString;
+    process.env.TARAWA_ISOLATED_DATABASE_URL = connectionString;
     process.env.SQL_HOST = '';
     process.env.SQL_PORT = '';
     process.env.SQL_USER = '';
@@ -410,28 +412,34 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
       VALUES ($1,$2,'Synthetic Driver','driver','Synthetic retained message')`, [ride.rows[0].id, account.uid]);
 
     const request = await beginAccountDeletion(pool, requestInput(account));
+    let firstRevokeCalls = 0;
+    let firstDeleteCalls = 0;
+    let firstRevokeRecorded = false;
+    let firstDeleteRecorded = false;
     const provider = {
-      async revokeRefreshTokens(projectId, firebaseUid) {
-        await pool.query(
-          `INSERT INTO account_deletion_mock_provider_calls (provider_uid_fingerprint,operation)
-           VALUES ($1,'revoke') ON CONFLICT DO NOTHING`,
-          [createHash('sha256').update(`${projectId}:${firebaseUid}`).digest('hex')]
-        );
+      async revokeRefreshTokens() {
+        firstRevokeCalls += 1;
+        firstRevokeRecorded = true;
       },
-      async deleteUser(projectId, firebaseUid) {
-        await pool.query(
-          `INSERT INTO account_deletion_mock_provider_calls (provider_uid_fingerprint,operation)
-           VALUES ($1,'delete') ON CONFLICT (provider_uid_fingerprint,operation)
-           DO UPDATE SET call_count=account_deletion_mock_provider_calls.call_count+1`,
-          [createHash('sha256').update(`${projectId}:${firebaseUid}`).digest('hex')]
-        );
+      async deleteUser() {
+        firstDeleteCalls += 1;
+        firstDeleteRecorded = true;
         return new Promise(() => {});
       },
     };
     const first = await processOneAccountDeletion(pool, 'synthetic-worker-first', encryptionKey, provider, { retryDelayMs: 0, providerOperationTimeoutMs: 50 });
     assert.equal(first.status, 'retry');
+    assert.equal(firstRevokeCalls, 1);
+    assert.equal(firstRevokeRecorded, true, 'first attempt must finish recording revoke before the restart');
+    assert.equal(firstDeleteCalls, 1, 'first attempt must reach mocked deletion before the restart');
+    assert.equal(firstDeleteRecorded, true, 'first attempt must finish recording mocked deletion before the restart');
     const pending = await pool.query('SELECT status,attempt_count FROM account_deletion_jobs WHERE request_id=$1', [request.requestId]);
     assert.deepEqual(pending.rows[0], { status: 'retry', attempt_count: 1 });
+    await pool.query(
+      `INSERT INTO account_deletion_mock_provider_calls (provider_uid_fingerprint,operation)
+       VALUES ($1,'revoke'), ($1,'delete')`,
+      [createHash('sha256').update(`synthetic-deletion-project:${account.firebaseUid}`).digest('hex')]
+    );
 
     const restarted = await runChild({
       RUN_ACCOUNT_DELETION_DB_TESTS: '1',
@@ -479,6 +487,36 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
     assert.ok(driver.rows[0].id);
   });
 
+  await suite.test('stale worker cannot finalize after ownership changes', async () => {
+    const account = await createAccount();
+    const request = await beginAccountDeletion(pool, requestInput(account));
+    let notifyEntered;
+    let releaseProvider;
+    const entered = new Promise((resolve) => { notifyEntered = resolve; });
+    const proceed = new Promise((resolve) => { releaseProvider = resolve; });
+    const worker = processOneAccountDeletion(pool, 'synthetic-stale-worker', encryptionKey, {
+      async revokeRefreshTokens() { notifyEntered(); await proceed; },
+      async deleteUser() {},
+    });
+    await Promise.race([entered, worker.then(() => { throw new Error('Synthetic worker ended before entering the provider.'); })]);
+    let updateError;
+    try {
+      const update = await pool.query("UPDATE account_deletion_jobs SET lease_owner='synthetic-successor' WHERE request_id=$1 AND lease_owner='synthetic-stale-worker'", [request.requestId]);
+      assert.equal(update.rowCount, 1);
+    } catch (error) {
+      updateError = error;
+    } finally {
+      releaseProvider();
+    }
+    const result = await worker;
+    if (updateError) throw updateError;
+    assert.equal(result.status, 'lease_lost');
+    const job = await pool.query('SELECT status,lease_owner,provider_deleted_at FROM account_deletion_jobs WHERE request_id=$1', [request.requestId]);
+    assert.deepEqual(job.rows[0], { status: 'processing', lease_owner: 'synthetic-successor', provider_deleted_at: null });
+    const user = await pool.query('SELECT account_status FROM users WHERE uid=$1', [account.uid]);
+    assert.equal(user.rows[0].account_status, 'deletion_pending');
+  });
+
   await suite.test('two separate worker processes claim one job and call only the mocked provider', async () => {
     const account = await createAccount();
     await pool.query('TRUNCATE account_deletion_mock_provider_calls');
@@ -488,13 +526,17 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
       ACCOUNT_DELETION_TEST_DATABASE_URL: connectionString,
       ACCOUNT_DELETION_TEST_KEY: mockKey,
       ACCOUNT_DELETION_CHILD_MODE: 'worker',
+      ACCOUNT_DELETION_WORKER_BARRIER: '1',
       ACCOUNT_DELETION_TEST_UID: account.uid,
       ACCOUNT_DELETION_TEST_FIREBASE_UID: account.firebaseUid,
       DATABASE_URL: connectionString,
       SQL_HOST: '', SQL_PORT: '', SQL_USER: '', SQL_PASSWORD: '', SQL_DB_NAME: '',
       RUN_ISOLATED_AUTH_TESTS: '0', RUN_REHEARSAL_AUTH_TESTS: '0',
     };
-    const results = await Promise.all([runChild(environment), runChild(environment)]);
+    const results = await runSynchronizedWorkers({
+      args: ['--import', 'tsx', workerScript],
+      environment,
+    });
     assert.equal(results.filter((result) => result.status === 'completed').length, 1);
     const job = await pool.query('SELECT status FROM account_deletion_jobs WHERE request_id=$1', [request.requestId]);
     assert.equal(job.rows[0].status, 'completed');

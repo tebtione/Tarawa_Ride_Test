@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  ISOLATED_RUNNER_LIMITS,
+  acquireRunnerLock,
+  resolveWindowsNpmInvocation,
+  runCommand,
+  sanitizeOutput,
+  verifyOwnershipRecord,
+  writeOwnershipRecord,
+  withDeadline,
+} from '../scripts/run-isolated-regression.mjs';
+
+const runId = '12345678-1234-4234-8234-123456789abc';
+
+async function removeLock() {
+  await fs.rm(path.join(os.tmpdir(), 'TarawaRideRegression.lock'), { recursive: true, force: true });
+}
+
+test('unresolved asynchronous operation is bounded', async () => {
+  await assert.rejects(withDeadline(new Promise(() => {}), 25, 'synthetic unresolved operation'), /exceeded 25 ms/);
+});
+
+test('PostgreSQL query timeout rejects and cancels workflow advancement', async () => {
+  let advanced = false;
+  await assert.rejects(withDeadline(new Promise(() => {}), 25, 'PostgreSQL setup query', () => { advanced = false; }), /PostgreSQL setup query/);
+  assert.equal(advanced, false);
+});
+
+test('PostgreSQL lock timeout is explicitly bounded', async () => {
+  assert.equal(ISOLATED_RUNNER_LIMITS.lockAcquisitionMs, 10_000);
+  await assert.rejects(withDeadline(new Promise(() => {}), 10, 'PostgreSQL lock acquisition'), /lock acquisition/);
+});
+
+test('database connection timeout is 3 seconds', async () => {
+  assert.equal(ISOLATED_RUNNER_LIMITS.databaseConnectionMs, 3000);
+});
+
+test('subprocess timeout terminates an isolated child', async () => {
+  await assert.rejects(runCommand(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+    timeoutMs: 100,
+    stage: 'subprocess-safety-test',
+    runId,
+  }), /timed out|exited|Command/i);
+});
+
+test('overall watchdog is 45 minutes', () => {
+  assert.equal(ISOLATED_RUNNER_LIMITS.overallMs, 45 * 60 * 1000);
+});
+
+test('interrupted runner execution prevents late advancement', async () => {
+  let interrupted = false;
+  let advanced = false;
+  const deadline = withDeadline(new Promise(() => {}), 25, 'interrupted operation', () => { interrupted = true; });
+  await assert.rejects(deadline);
+  if (!interrupted) advanced = true;
+  assert.equal(advanced, false);
+});
+
+test('failed cleanup remains a failure', async () => {
+  await assert.rejects(withDeadline(Promise.reject(new Error('mock cleanup failure')), 25, 'Synthetic cleanup'), /mock cleanup failure/);
+});
+
+test('missing isolated database environment variables are rejected', async () => {
+  const { assertSyntheticDatabaseTarget } = await import('../src/lib/databaseIsolation.ts');
+  assert.throws(() => assertSyntheticDatabaseTarget({ TARAWA_DATABASE_MODE: 'synthetic-isolated-v1' }), /run identifier|Synthetic database isolation rejected/i);
+});
+
+test('conflicting dotenv configuration is rejected by isolated mode', async () => {
+  const { assertSyntheticDatabaseTarget } = await import('../src/lib/databaseIsolation.ts');
+  const env = {
+    TARAWA_DATABASE_MODE: 'synthetic-isolated-v1',
+    TARAWA_DATABASE_RUN_ID: runId,
+    TARAWA_DATABASE_HOST: '127.0.0.1',
+    TARAWA_DATABASE_PORT: '5433',
+    TARAWA_DATABASE_CLUSTER_DIR: `C:\\Temp\\TarawaRideSynthetic-${runId}`,
+    TARAWA_DATABASE_ALLOWLIST: 'tarawa_auth_synthetic_test',
+    TARAWA_DATABASE_ROLE_ALLOWLIST: 'tarawa_synthetic_operator',
+    TARAWA_ISOLATED_DATABASE_URL: 'postgresql://tarawa_synthetic_operator:secret@127.0.0.1:5433/tarawa_auth_synthetic_test',
+    DATABASE_URL: 'postgresql://tarawa_synthetic_operator:secret@localhost:5432/tarawa_ride_test',
+  };
+  assert.throws(() => assertSyntheticDatabaseTarget(env), /differs|localhost|Synthetic database isolation rejected/i);
+});
+
+test('original database endpoint is rejected', async () => {
+  const { assertSyntheticDatabaseTarget } = await import('../src/lib/databaseIsolation.ts');
+  const env = {
+    TARAWA_DATABASE_MODE: 'synthetic-isolated-v1',
+    TARAWA_DATABASE_RUN_ID: runId,
+    TARAWA_DATABASE_HOST: '127.0.0.1',
+    TARAWA_DATABASE_PORT: '5432',
+    TARAWA_DATABASE_CLUSTER_DIR: `C:\\Temp\\TarawaRideSynthetic-${runId}`,
+    TARAWA_DATABASE_ALLOWLIST: 'tarawa_auth_synthetic_test',
+    TARAWA_DATABASE_ROLE_ALLOWLIST: 'tarawa_synthetic_operator',
+    TARAWA_ISOLATED_DATABASE_URL: 'postgresql://tarawa_synthetic_operator:secret@127.0.0.1:5432/tarawa_ride_test',
+    DATABASE_URL: 'postgresql://tarawa_synthetic_operator:secret@127.0.0.1:5432/tarawa_ride_test',
+  };
+  assert.throws(() => assertSyntheticDatabaseTarget(env), /port|database name|Synthetic database isolation rejected/i);
+});
+
+test('incorrect temporary cluster ownership is rejected', async () => {
+  const wrongPath = `C:\\Temp\\WrongCluster-${runId}`;
+  const { assertSyntheticDatabaseTarget } = await import('../src/lib/databaseIsolation.ts');
+  const env = {
+    TARAWA_DATABASE_MODE: 'synthetic-isolated-v1',
+    TARAWA_DATABASE_RUN_ID: runId,
+    TARAWA_DATABASE_HOST: '127.0.0.1',
+    TARAWA_DATABASE_PORT: '5433',
+    TARAWA_DATABASE_CLUSTER_DIR: wrongPath,
+    TARAWA_DATABASE_ALLOWLIST: 'tarawa_auth_synthetic_test',
+    TARAWA_DATABASE_ROLE_ALLOWLIST: 'tarawa_synthetic_operator',
+    TARAWA_ISOLATED_DATABASE_URL: 'postgresql://tarawa_synthetic_operator:secret@127.0.0.1:5433/tarawa_auth_synthetic_test',
+    DATABASE_URL: 'postgresql://tarawa_synthetic_operator:secret@127.0.0.1:5433/tarawa_auth_synthetic_test',
+  };
+  assert.throws(() => assertSyntheticDatabaseTarget(env), /cluster directory|Synthetic database isolation rejected/i);
+});
+
+test('stale or reused PID lock is not accepted automatically', async () => {
+  await removeLock();
+  await fs.mkdir(path.join(os.tmpdir(), 'TarawaRideRegression.lock'), { recursive: false });
+  await fs.writeFile(path.join(os.tmpdir(), 'TarawaRideRegression.lock', 'owner.json'), JSON.stringify({ runId, pid: 999999, executable: 'stale.exe' }));
+  await assert.rejects(acquireRunnerLock('abcdefab-1234-4234-8234-abcdefabcdef'), /lock|EEXIST|Duplicate/i);
+  await removeLock();
+});
+
+test('duplicate runner lock prevents concurrent start', async () => {
+  await removeLock();
+  const lockDirectory = await acquireRunnerLock(runId);
+  await assert.rejects(acquireRunnerLock(runId), /EEXIST|lock|Duplicate/i);
+  await fs.rm(lockDirectory, { recursive: true, force: false });
+  await removeLock();
+});
+
+test('successful bounded cleanup removes only the lock artifact', async () => {
+  await removeLock();
+  const lockDirectory = await acquireRunnerLock(runId);
+  await withDeadline(fs.rm(lockDirectory, { recursive: true, force: false }), 1000, 'Synthetic cleanup');
+  assert.equal(await fs.stat(lockDirectory).then(() => true, () => false), false);
+});
+
+test('missing ownership marker prevents resource cleanup', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tarawa-owned-missing-marker-'));
+  try {
+    await assert.rejects(verifyOwnershipRecord(root, runId), /ENOENT|ownership|marker/i);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('ownership manifest and marker must match run identity', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'TarawaRideSynthetic-ownership-'));
+  try {
+    await fs.writeFile(path.join(root, 'ownership.json'), JSON.stringify({ schema: 'tarawa-synthetic-resource-v1', runId, root: path.resolve(root) }));
+    await fs.writeFile(path.join(root, '.tarawa-synthetic-run'), 'different-run-id', 'ascii');
+    await assert.rejects(verifyOwnershipRecord(root, runId), /mismatched|ownership/i);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('ownership record can be recovered only with matching manifest and marker', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'TarawaRideSynthetic-recovery-'));
+  try {
+    await writeOwnershipRecord(root, runId);
+    assert.equal(await verifyOwnershipRecord(root, runId), true);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('reparse-point directory is rejected before cleanup', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tarawa-reparse-test-'));
+  try {
+    await assert.rejects(verifyOwnershipRecord(root, runId), /ENOENT|ambiguous|reparse|ownership/i);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('inherited database fallbacks are explicitly blanked in child environment', async () => {
+  const runner = await fs.readFile(new URL('../scripts/run-isolated-regression.mjs', import.meta.url), 'utf8');
+  assert.match(runner, /SQL_HOST: '', SQL_PORT: '', SQL_USER: '', SQL_PASSWORD: ''/);
+  assert.match(runner, /DEVELOPMENT_TEST_DATABASE_URL: ''/);
+});
+
+test('sanitized progress reporting redacts URLs and credentials', () => {
+  const text = sanitizeOutput('postgresql://user:secret@127.0.0.1:5433/db DATABASE_URL=postgresql://x:y@127.0.0.1:5433/db password=secret');
+  assert.doesNotMatch(text, /secret|postgresql:\/\/x:y|postgresql:\/\/user/i);
+  assert.match(text, /<redacted-db-url>|<redacted>/);
+});
+
+test('Windows npm invocation avoids shell-quoted executable fallback', async () => {
+  const invocation = resolveWindowsNpmInvocation();
+  assert.equal(path.basename(invocation.command).toLowerCase(), 'node.exe');
+  assert.equal(invocation.argsPrefix.length, 1);
+  assert.match(invocation.argsPrefix[0].replace(/\\/g, '/'), /node_modules\/npm\/bin\/npm-cli\.js$/i);
+  const runner = await fs.readFile(new URL('../scripts/run-isolated-regression.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(runner, /cmd\.exe.*npm\.cmd|npm\.cmd.*quoteCmdArgument/i);
+});

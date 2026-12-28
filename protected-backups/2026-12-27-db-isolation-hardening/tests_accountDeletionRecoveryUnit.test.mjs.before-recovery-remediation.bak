@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+async function withProviderTimeout(operation, timeoutMs) {
+  let timer;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise((resolve, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('Provider operation timed out.'), { code: 'ETIMEDOUT' })), timeoutMs); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+test('unknown delete outcome is retried and a restart invokes delete again', async () => {
+  const calls = { revoke: 0, delete: 0 };
+  const hangingDelete = async () => {
+    calls.delete += 1;
+    return new Promise(() => {});
+  };
+  await assert.rejects(withProviderTimeout(hangingDelete(), 10), /timed out/);
+
+  const restartedDelete = async () => {
+    calls.delete += 1;
+  };
+  await withProviderTimeout(restartedDelete(), 10);
+  assert.equal(calls.delete, 2);
+  assert.equal(calls.revoke, 0);
+});
+
+test('timeout after external completion but before acknowledgment remains unknown', async () => {
+  let acknowledgement = false;
+  const operation = new Promise((resolve) => setTimeout(() => { acknowledgement = true; resolve(); }, 30));
+  await assert.rejects(withProviderTimeout(operation, 10), /timed out/);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(acknowledgement, true);
+});

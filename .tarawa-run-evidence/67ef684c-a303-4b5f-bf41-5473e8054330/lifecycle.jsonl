@@ -1,0 +1,8 @@
+{"runId":"67ef684c-a303-4b5f-bf41-5473e8054330","stage":"runner","status":"started","utc":"2026-12-28T04:04:59.990Z"}
+{"runId":"67ef684c-a303-4b5f-bf41-5473e8054330","stage":"test-process","status":"started","utc":"2026-12-28T04:06:34.394Z","targeted":true}
+{"runId":"67ef684c-a303-4b5f-bf41-5473e8054330","stage":"test-process","status":"completed","utc":"2026-12-28T04:07:25.325Z","exitCode":0}
+{"runId":"67ef684c-a303-4b5f-bf41-5473e8054330","stage":"cleanup","status":"started","utc":"2026-12-28T04:08:10.671Z"}
+{"runId":"67ef684c-a303-4b5f-bf41-5473e8054330","stage":"postgres-shutdown","status":"started","utc":"2026-12-28T04:08:10.675Z","pid":8736}
+{"runId":"67ef684c-a303-4b5f-bf41-5473e8054330","stage":"postgres-shutdown","status":"completed","utc":"2026-12-28T04:09:26.530Z","pid":8736}
+{"runId":"67ef684c-a303-4b5f-bf41-5473e8054330","stage":"cleanup","status":"completed","utc":"2026-12-28T04:09:30.064Z"}
+{"runId":"67ef684c-a303-4b5f-bf41-5473e8054330","stage":"runner","status":"completed","utc":"2026-12-28T04:09:30.067Z","exitCode":0}

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import test from 'node:test';
 import { assertSyntheticDatabaseTarget, SYNTHETIC_DATABASE_MODE } from '../src/lib/databaseIsolation.ts';
 
@@ -28,6 +29,17 @@ function assertRejectedWithoutConnection(overrides) {
   }, /Synthetic database isolation rejected|Error/);
   assert.equal(connectionAttempts, 0);
 }
+
+test('paired synthetic deletion URLs pass validation while a mismatched application URL fails', () => {
+  const deletionUrl = 'postgresql://tarawa_deletion_operator:isolated-test-secret@127.0.0.1:5433/tarawa_account_deletion_synthetic_test';
+  const env = isolatedEnvironment({
+    TARAWA_DATABASE_CLUSTER_DIR: path.resolve('.tarawa-independent-synthetic', '12345678-1234-4234-8234-123456789abc'),
+    TARAWA_ISOLATED_DATABASE_URL: deletionUrl,
+    DATABASE_URL: deletionUrl,
+  });
+  assert.equal(assertSyntheticDatabaseTarget(env).database, 'tarawa_account_deletion_synthetic_test');
+  assert.throws(() => assertSyntheticDatabaseTarget({ ...env, DATABASE_URL: 'postgresql://tarawa_synthetic_operator:isolated-test-secret@127.0.0.1:5433/tarawa_auth_synthetic_test' }), /differs from the approved isolated URL/);
+});
 
 test('synthetic isolation rejects original and reserved databases before connection', () => {
   for (const database of ['tarawa_ride_test', 'tarawa_ride', 'postgres', 'template1']) {
