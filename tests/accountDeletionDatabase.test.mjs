@@ -47,7 +47,17 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
   const encryptionKey = Buffer.from(process.env.ACCOUNT_DELETION_TEST_KEY || '', 'base64');
   assert.equal(encryptionKey.length, 32, 'synthetic deletion key must be 32 bytes');
   const pool = new pg.Pool({ connectionString, max: 8, connectionTimeoutMillis: 3000 });
-  suite.after(async () => pool.end());
+  suite.after(async () => {
+    const started = process.hrtime.bigint();
+    const before = { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount };
+    await pool.end();
+    const after = { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount };
+    const elapsedMs = Number((process.hrtime.bigint() - started) / 1000000n);
+    suite.diagnostic(`synthetic-pool-teardown:${JSON.stringify({ before, after, elapsedMs })}`);
+    assert.equal(before.total, before.idle, 'all synthetic clients must be released before pool shutdown');
+    assert.equal(before.waiting, 0, 'no synthetic client may remain queued');
+    assert.deepEqual(after, { total: 0, idle: 0, waiting: 0 });
+  });
   const mockKey = encryptionKey.toString('base64');
   const proof = await pool.query(`
     SELECT current_database() AS database, inet_server_addr()::text AS address,
@@ -385,7 +395,7 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
     assert.equal(columns.rows[0].count, 1);
   });
 
-  await suite.test('mocked provider timeout retries after restart and preserves audit/financial records', async () => {
+  await suite.test('mocked provider timeout retries after restart and preserves audit/financial records', async (subtest) => {
     const account = await createAccount({ role: 'driver' });
     const driver = await pool.query(
       `INSERT INTO drivers (user_id, uid, full_name, email, vehicle_make, vehicle_model, plate_number, license_number,
@@ -411,11 +421,14 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
     await pool.query(`INSERT INTO ride_messages (ride_id,sender_uid,sender_name,sender_role,body)
       VALUES ($1,$2,'Synthetic Driver','driver','Synthetic retained message')`, [ride.rows[0].id, account.uid]);
 
-    const request = await beginAccountDeletion(pool, requestInput(account));
+    const input = requestInput(account);
+    const request = await beginAccountDeletion(pool, input);
     let firstRevokeCalls = 0;
     let firstDeleteCalls = 0;
     let firstRevokeRecorded = false;
     let firstDeleteRecorded = false;
+    let simulatedEffects = 0;
+    let simulatedProviderDeleted = false;
     const provider = {
       async revokeRefreshTokens() {
         firstRevokeCalls += 1;
@@ -424,6 +437,10 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
       async deleteUser() {
         firstDeleteCalls += 1;
         firstDeleteRecorded = true;
+        if (!simulatedProviderDeleted) {
+          simulatedProviderDeleted = true;
+          simulatedEffects += 1;
+        }
         return new Promise(() => {});
       },
     };
@@ -433,11 +450,16 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
     assert.equal(firstRevokeRecorded, true, 'first attempt must finish recording revoke before the restart');
     assert.equal(firstDeleteCalls, 1, 'first attempt must reach mocked deletion before the restart');
     assert.equal(firstDeleteRecorded, true, 'first attempt must finish recording mocked deletion before the restart');
-    const pending = await pool.query('SELECT status,attempt_count FROM account_deletion_jobs WHERE request_id=$1', [request.requestId]);
-    assert.deepEqual(pending.rows[0], { status: 'retry', attempt_count: 1 });
+     assert.equal(simulatedEffects, 1);
+     assert.equal(simulatedProviderDeleted, true);
+     const pending = await pool.query('SELECT status,attempt_count,lease_owner,provider_deleted_at FROM account_deletion_jobs WHERE request_id=$1', [request.requestId]);
+     assert.deepEqual(pending.rows[0], { status: 'retry', attempt_count: 1, lease_owner: null, provider_deleted_at: null });
+     const revokedBefore = await pool.query('SELECT reason FROM auth_session_revocations WHERE session_id=$1', [input.sessionId]);
+     assert.equal(revokedBefore.rows[0].reason, 'account_deletion_requested');
+     subtest.diagnostic(`synthetic-qualification:${JSON.stringify({ phase: 'after-timeout', revokeCalls: 1, deleteCalls: 1, effects: simulatedEffects, providerDeleted: simulatedProviderDeleted, jobStatus: 'retry', leaseOwned: false, providerResultPersisted: false, sessionRevoked: true })}`);
     await pool.query(
       `INSERT INTO account_deletion_mock_provider_calls (provider_uid_fingerprint,operation)
-       VALUES ($1,'revoke'), ($1,'delete')`,
+       VALUES ($1,'revoke'), ($1,'delete'), ($1,'effect')`,
       [createHash('sha256').update(`synthetic-deletion-project:${account.firebaseUid}`).digest('hex')]
     );
 
@@ -446,6 +468,7 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
       ACCOUNT_DELETION_TEST_DATABASE_URL: connectionString,
       ACCOUNT_DELETION_TEST_KEY: mockKey,
       ACCOUNT_DELETION_CHILD_MODE: 'worker',
+      ACCOUNT_DELETION_IDEMPOTENT_MOCK: '1',
       ACCOUNT_DELETION_TEST_UID: account.uid,
       ACCOUNT_DELETION_TEST_FIREBASE_UID: account.firebaseUid,
       DATABASE_URL: connectionString,
@@ -453,8 +476,10 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
       RUN_ISOLATED_AUTH_TESTS: '0', RUN_REHEARSAL_AUTH_TESTS: '0',
     });
     assert.equal(restarted.status, 'completed');
-    const providerOutcomes = await pool.query('SELECT operation,call_count FROM account_deletion_mock_provider_calls ORDER BY operation');
+    const providerOutcomes = await pool.query("SELECT operation,call_count FROM account_deletion_mock_provider_calls WHERE operation IN ('delete','revoke') ORDER BY operation");
     assert.deepEqual(providerOutcomes.rows, [{ operation: 'delete', call_count: 2 }, { operation: 'revoke', call_count: 2 }]);
+    const effect = await pool.query("SELECT call_count FROM account_deletion_mock_provider_calls WHERE operation='effect'");
+    assert.deepEqual(effect.rows, [{ call_count: 1 }]);
     const finalJob = await pool.query(
       `SELECT status,canonical_uid,requested_by_uid,canonical_uid_fingerprint,
               provider_uid_ciphertext,anonymized_uid FROM account_deletion_jobs WHERE request_id=$1`,
@@ -485,6 +510,9 @@ test('isolated PostgreSQL deletion saga, recovery, and multi-process enforcement
     const accessRows = await pool.query('SELECT status FROM account_deletion_jobs WHERE canonical_uid_fingerprint=$1', [finalJob.rows[0].canonical_uid_fingerprint]);
     assert.equal(await accountDeletionAccessAllowed(account.uid, async () => accessRows.rows), false);
     assert.ok(driver.rows[0].id);
+    const revokedAfter = await pool.query('SELECT reason FROM auth_session_revocations WHERE session_id=$1', [input.sessionId]);
+    assert.equal(revokedAfter.rows[0].reason, 'account_deletion_requested');
+    subtest.diagnostic(`synthetic-qualification:${JSON.stringify({ phase: 'after-restart', revokeCalls: 2, deleteCalls: 2, effects: effect.rows[0].call_count, providerDeleted: true, jobStatus: 'completed', leaseOwned: false, providerResultPersisted: true, sessionRevoked: true, retentionVerified: true })}`);
   });
 
   await suite.test('stale worker cannot finalize after ownership changes', async () => {

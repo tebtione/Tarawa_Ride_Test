@@ -1,0 +1,10 @@
+{"runId":"d74a68a0-6a85-4d96-98eb-df2b1251afda","stage":"runner","status":"started","utc":"2026-12-28T04:35:43.505Z"}
+{"runId":"d74a68a0-6a85-4d96-98eb-df2b1251afda","stage":"test-process","status":"started","utc":"2026-12-28T04:37:29.011Z","targeted":true}
+{"runId":"d74a68a0-6a85-4d96-98eb-df2b1251afda","stage":"test-process","status":"completed","utc":"2026-12-28T04:38:10.120Z","exitCode":0,"elapsedMs":41109}
+{"runId":"d74a68a0-6a85-4d96-98eb-df2b1251afda","stage":"cleanup","status":"started","utc":"2026-12-28T04:39:16.613Z"}
+{"runId":"d74a68a0-6a85-4d96-98eb-df2b1251afda","stage":"postgres-shutdown","status":"started","utc":"2026-12-28T04:39:16.617Z","pid":10944,"monotonicStartNs":"43389064376800"}
+{"runId":"d74a68a0-6a85-4d96-98eb-df2b1251afda","stage":"postgres-stop-request","status":"started","utc":"2026-12-28T04:39:16.618Z"}
+{"runId":"d74a68a0-6a85-4d96-98eb-df2b1251afda","stage":"postgres-stop-request","status":"completed","utc":"2026-12-28T04:39:16.694Z","exitCode":0,"elapsedMs":76}
+{"runId":"d74a68a0-6a85-4d96-98eb-df2b1251afda","stage":"postgres-shutdown","status":"completed","utc":"2026-12-28T04:40:46.712Z","pid":10944,"elapsedMs":90094,"probes":808,"observations":{"pidFileMissing":{"elapsedMs":90093,"utc":"2026-12-28T04:40:46.711Z"},"listenerClosed":{"elapsedMs":90094,"utc":"2026-12-28T04:40:46.712Z"},"processGone":{"elapsedMs":90094,"utc":"2026-12-28T04:40:46.712Z"}}}
+{"runId":"d74a68a0-6a85-4d96-98eb-df2b1251afda","stage":"cleanup","status":"completed","utc":"2026-12-28T04:40:50.034Z","elapsedMs":93421}
+{"runId":"d74a68a0-6a85-4d96-98eb-df2b1251afda","stage":"runner","status":"completed","utc":"2026-12-28T04:40:50.035Z","exitCode":0}

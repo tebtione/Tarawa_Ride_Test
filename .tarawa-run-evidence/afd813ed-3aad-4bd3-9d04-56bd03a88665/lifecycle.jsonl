@@ -1,0 +1,4 @@
+{"runId":"afd813ed-3aad-4bd3-9d04-56bd03a88665","stage":"runner","status":"started","utc":"2026-12-28T04:30:56.717Z"}
+{"runId":"afd813ed-3aad-4bd3-9d04-56bd03a88665","stage":"offline-test-process","status":"started","utc":"2026-12-28T04:30:56.720Z","profile":"serial","focused":false}
+{"runId":"afd813ed-3aad-4bd3-9d04-56bd03a88665","stage":"offline-test-process","status":"completed","utc":"2026-12-28T04:32:40.509Z","exitCode":0}
+{"runId":"afd813ed-3aad-4bd3-9d04-56bd03a88665","stage":"offline-runner","status":"completed","utc":"2026-12-28T04:32:40.510Z","exitCode":0}

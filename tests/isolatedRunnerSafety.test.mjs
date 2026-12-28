@@ -8,6 +8,7 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { runSynchronizedWorkers } from './accountDeletionWorkerBarrier.mjs';
+import { sanitizeTestEvent } from '../scripts/synthetic-test-reporter.mjs';
 import {
   ISOLATED_RUNNER_LIMITS,
   acquireRunnerLock,
@@ -157,10 +158,25 @@ test('structured reporter records failed children and their parent without expos
     assert.equal(records.find((record) => record.type === 'test:fail' && record.name === 'independent parent').error.failureType, 'testCodeFailure');
     assert.equal(child.error.actual, 1);
     assert.equal(child.error.expected, 2);
-    assert.equal(child.error.message, '<omitted: untrusted error text>');
+    assert.match(child.error.message, /Expected values|strictly equal/i);
+    assert.ok(child.error.stack);
   } finally {
     await fs.rm(directory, { recursive: true, force: false });
   }
+});
+
+test('structured assertion evidence retains safe strings and redacts labeled secrets and personal data', () => {
+  const record = sanitizeTestEvent({ type: 'test:fail', data: { name: 'synthetic assertion', details: { error: {
+    code: 'ERR_TEST_FAILURE', failureType: 'testCodeFailure', cause: {
+      name: 'AssertionError', message: 'token=synthetic-secret user@example.test', expected: 'expected-value', actual: 'actual-value',
+      operator: 'strictEqual', stack: 'AssertionError: password=synthetic-password\n    at synthetic (C:\\Users\\fixture\\test.mjs:4:2)',
+    },
+  } } } });
+  assert.equal(record.error.expected, 'expected-value');
+  assert.equal(record.error.actual, 'actual-value');
+  assert.equal(record.error.operator, 'strictEqual');
+  assert.doesNotMatch(JSON.stringify(record), /synthetic-secret|synthetic-password|user@example\.test|Users\\\\fixture/i);
+  assert.match(record.error.message, /<redacted>/);
 });
 
 test('structured reporter preserves completed events when a child times out', async () => {
@@ -192,6 +208,32 @@ test('real dual reporters emit human totals and structured outcomes', async () =
     const records = (await fs.readFile(destination, 'utf8')).trim().split(/\r?\n/).map((line) => JSON.parse(line));
     assert.ok(records.some((record) => record.type === 'test:pass' && record.runId === runId));
     assert.equal(records.find((record) => record.type === 'test:summary').counts.passed, 1);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: false });
+  }
+});
+
+test('real reporter retains allowlisted qualification and pool diagnostics', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'tarawa-qualification-reporter-'));
+  const destination = path.join(directory, 'results.jsonl');
+  const reporter = pathToFileURL(path.resolve('scripts/synthetic-test-reporter.mjs')).href;
+  const environment = { ...process.env, TARAWA_DATABASE_RUN_ID: runId };
+  delete environment.NODE_TEST_CONTEXT;
+  const qualification = JSON.stringify({ phase: 'after-timeout', revokeCalls: 1, deleteCalls: 1, effects: 1, providerDeleted: true, jobStatus: 'retry', leaseOwned: false, providerResultPersisted: false, sessionRevoked: true, secret: 'must-not-appear' });
+  const pool = JSON.stringify({ before: { total: 2, idle: 2, waiting: 0 }, after: { total: 0, idle: 0, waiting: 0 }, elapsedMs: 3, secret: 'must-not-appear' });
+  const program = `require('node:test').test('qualification',context=>{context.diagnostic(${JSON.stringify(`synthetic-qualification:${qualification}`)});context.diagnostic(${JSON.stringify(`synthetic-pool-teardown:${pool}`)})})`;
+  try {
+    await runCommand(process.execPath, [`--test-reporter=${reporter}`, `--test-reporter-destination=${destination}`, '-e', program], { timeoutMs: 5000, env: environment });
+    const text = await fs.readFile(destination, 'utf8');
+    const records = text.trim().split(/\r?\n/).map((line) => JSON.parse(line));
+    const observed = records.find((record) => record.type === 'synthetic:qualification');
+    const teardown = records.find((record) => record.type === 'synthetic:pool-teardown');
+    assert.equal(observed.deleteCalls, 1);
+    assert.equal(observed.effects, 1);
+    assert.equal(observed.jobStatus, 'retry');
+    assert.deepEqual(teardown.before, { total: 2, idle: 2, waiting: 0 });
+    assert.deepEqual(teardown.after, { total: 0, idle: 0, waiting: 0 });
+    assert.doesNotMatch(text, /must-not-appear/);
   } finally {
     await fs.rm(directory, { recursive: true, force: false });
   }

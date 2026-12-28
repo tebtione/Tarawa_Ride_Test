@@ -116,7 +116,6 @@ test('isolated project-scoped Firebase authentication and migrations', {
       email: 'owner@example.test', email_verified: true,
       firebase: { sign_in_provider: 'google.com' },
     };
-    const originalVerify = adminAuth.verifyIdToken;
     await suite.test('mocked Firebase verification rejects an old-project token on the new project', async () => {
       const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
       const now = Math.floor(Date.now() / 1000);
@@ -132,8 +131,6 @@ test('isolated project-scoped Firebase authentication and migrations', {
       });
       assert.equal(result, null);
     });
-    adminAuth.verifyIdToken = async (token) => JSON.parse(token);
-
     await suite.test('project-scoped collisions resolve to their own canonical users', async () => {
       assert.equal((await getOrCreateUser('shared-firebase-uid', 'tarawa-ride-web-test')).uid, 'canonical-owner');
       assert.equal((await getOrCreateUser('shared-firebase-uid', 'phat-gamma-bg33w')).uid, 'canonical-rider');
@@ -237,7 +234,6 @@ test('isolated project-scoped Firebase authentication and migrations', {
       await assert.rejects(registerCanonicalUser({ ...input, uid: 'rolled-back-user', email: 'rollback@example.test', emailNormalized: 'rollback@example.test', passwordHash: 'invalid' }));
       assert.equal((await client.query("select count(*)::int as count from users where uid='rolled-back-user'")).rows[0].count, 0);
     });
-    adminAuth.verifyIdToken = originalVerify;
   } finally {
     for (const [name, value] of Object.entries(originalEnvironment)) {
       if (value === undefined) delete process.env[name];

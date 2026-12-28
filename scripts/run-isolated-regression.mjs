@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import net from 'node:net';
@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import pg from 'pg';
+import { sanitizeEvidenceText } from './synthetic-test-reporter.mjs';
+import { createDurableTestOutput } from './durable-test-output.mjs';
 import {
   assertSyntheticDatabaseTarget,
   SYNTHETIC_DATABASE_MODE,
@@ -80,10 +82,7 @@ function quoteCmdArgument(value) {
 }
 
 export function sanitizeOutput(text) {
-  return String(text)
-    .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, '<redacted-db-url>')
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer <redacted>')
-    .replace(/\b(password|passphrase|secret|token|authorization|api[_-]?key|account_deletion_test_key)(["']?\s*[=:]\s*["']?)[^\s,;"']+/gi, '$1$2<redacted>')
+  return sanitizeEvidenceText(text, Number.MAX_SAFE_INTEGER)
     .replace(/(PGPASSWORD|DATABASE_URL|TARAWA_ISOLATED_DATABASE_URL)=.*/gi, '$1=<redacted>');
 }
 
@@ -94,12 +93,62 @@ export async function createRunEvidence(base, runId) {
   if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error('Refusing ambiguous evidence directory.');
   const root = path.join(base, runId);
   await fs.mkdir(root, { recursive: false });
-  await fs.writeFile(path.join(root, 'lifecycle.jsonl'), `${JSON.stringify({ runId, stage: 'runner', status: 'started', utc: new Date().toISOString() })}\n`, { encoding: 'utf8', flag: 'wx' });
+  const file = await fs.open(path.join(root, 'lifecycle.jsonl'), 'wx', 0o600);
+  try {
+    await file.writeFile(`${JSON.stringify({ runId, stage: 'runner', status: 'started', utc: new Date().toISOString() })}\n`, 'utf8');
+    await file.sync();
+  } finally {
+    await file.close();
+  }
   return root;
 }
 
 export async function recordRunEvidence(root, runId, stage, status, detail = {}) {
-  await fs.appendFile(path.join(root, 'lifecycle.jsonl'), `${JSON.stringify({ runId, stage, status, utc: new Date().toISOString(), ...detail })}\n`, 'utf8');
+  const file = await fs.open(path.join(root, 'lifecycle.jsonl'), 'a');
+  try {
+    await file.writeFile(`${JSON.stringify({ runId, stage, status, utc: new Date().toISOString(), ...detail })}\n`, 'utf8');
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+}
+
+export async function collectSourceBaseline(root = repoRoot) {
+  const files = [];
+  async function visit(relative) {
+    const full = path.join(root, relative);
+    const item = await fs.lstat(full);
+    if (item.isSymbolicLink()) throw new Error('Refusing symbolic links in source evidence.');
+    if (item.isDirectory()) {
+      for (const entry of (await fs.readdir(full)).sort()) await visit(path.join(relative, entry));
+    } else if (item.isFile()) {
+      const digest = createHash('sha256').update(await fs.readFile(full)).digest('hex');
+      files.push({ path: relative.replaceAll('\\', '/'), sha256: digest });
+    }
+  }
+  for (const entry of ['src', 'tests', 'scripts', 'drizzle', 'package.json', 'server.ts']) await visit(entry);
+  return files;
+}
+
+export async function verifyStructuredTestEvidence(filePath, runId, { allowSkipped = false } = {}) {
+  const text = await fs.readFile(filePath, 'utf8');
+  if (!text.endsWith('\n')) throw new Error('Structured test evidence is incomplete.');
+  let records;
+  try { records = text.trim().split(/\r?\n/).map((line) => JSON.parse(line)); }
+  catch { throw new Error('Structured test evidence is malformed.'); }
+  if (records.some((record) => record.runId !== runId)) throw new Error('Structured test evidence has a mismatched run identifier.');
+  const summary = records.filter((record) => record.type === 'test:summary').at(-1);
+  const counts = summary?.counts;
+  if (!summary?.success || !counts || !Number.isSafeInteger(counts.tests) || counts.tests < 1 || counts.failed !== 0 || counts.cancelled !== 0 || counts.todo !== 0 || (!allowSkipped && counts.skipped !== 0)) {
+    throw new Error('Structured test evidence does not establish a successful run.');
+  }
+  const outcomes = records.filter((record) => record.type === 'test:pass' || record.type === 'test:fail');
+  const passed = outcomes.filter((record) => record.type === 'test:pass' && !record.skip && !record.todo).length;
+  const skipped = outcomes.filter((record) => record.type === 'test:pass' && Boolean(record.skip)).length;
+  if (outcomes.length !== counts.tests || passed !== counts.passed || skipped !== counts.skipped || outcomes.some((record) => record.type === 'test:fail')) {
+    throw new Error('Structured test outcome inventory does not match its summary.');
+  }
+  return counts;
 }
 
 function randomSecret() {
@@ -496,6 +545,9 @@ function runNpmScript(args, env, outputFile, timeoutMs = ISOLATED_RUNNER_LIMITS.
 
 export async function runCommand(command, args, options = {}) {
   const result = await new Promise((resolve, reject) => {
+    const stage = options.stage || path.basename(command);
+    const runId = options.runId || 'standalone';
+    const journal = options.evidenceFile ? createDurableTestOutput(options.evidenceFile, { runId, stage, maxLineLength: options.evidenceMaxLineLength }) : null;
     const child = (options.spawnImpl || spawn)(command, args, {
       cwd: options.cwd || repoRoot,
       env: options.env || process.env,
@@ -508,6 +560,7 @@ export async function runCommand(command, args, options = {}) {
     let timedOut = false;
     let settled = false;
     let outputLimitExceeded = false;
+    let evidenceFailure = false;
     let drainTimer;
     const maxBytes = options.maxOutputBytes || 32 * 1024 * 1024;
     let bytes = 0;
@@ -518,13 +571,13 @@ export async function runCommand(command, args, options = {}) {
         child.kill();
         return;
       }
+      try { journal?.write(target, chunk); }
+      catch { evidenceFailure = true; child.kill(); return; }
       if (target === 'stdout') stdout += chunk.toString('utf8');
       else stderr += chunk.toString('utf8');
     };
     child.stdout.on('data', collect('stdout'));
     child.stderr.on('data', collect('stderr'));
-    const stage = options.stage || path.basename(command);
-    const runId = options.runId || 'standalone';
     const stageStart = Date.now();
     const timeoutMs = options.timeoutMs || ISOLATED_RUNNER_LIMITS.defaultSubprocessMs;
     const heartbeat = setInterval(() => emitHeartbeat(runId, stage, stageStart, timeoutMs), ISOLATED_RUNNER_LIMITS.heartbeatMs);
@@ -540,6 +593,8 @@ export async function runCommand(command, args, options = {}) {
       clearTimeout(drainTimer);
       clearInterval(heartbeat);
       activeChild = undefined;
+      try { journal?.finish({ exitCode: null, signal: null, timedOut: false, outputIncomplete: true }); }
+      catch { journal?.close(); }
       reject(new Error(`Unable to start isolated command ${path.basename(command)}.`));
     });
     const finish = async (code, signal, outputIncomplete = false) => {
@@ -553,6 +608,21 @@ export async function runCommand(command, args, options = {}) {
       if (outputIncomplete) {
         child.stdout.destroy();
         child.stderr.destroy();
+      }
+      try {
+        journal?.finish({ exitCode: code, signal, timedOut, outputIncomplete: outputIncomplete || outputLimitExceeded || evidenceFailure });
+      } catch {
+        journal?.close();
+        const error = new Error('Unable to persist or verify incremental test evidence.');
+        error.exitCode = code;
+        reject(error);
+        return;
+      }
+      if (evidenceFailure) {
+        const error = new Error('Incremental test evidence was incomplete.');
+        error.exitCode = code;
+        reject(error);
+        return;
       }
       if (options.outputFile) {
         try { await fs.writeFile(options.outputFile, sanitizeOutput(output), 'utf8'); }
@@ -681,6 +751,7 @@ async function runIsolatedRegression() {
 
   try {
     evidenceDirectory = await createRunEvidence(path.join(repoRoot, '.tarawa-run-evidence'), runId);
+    await recordRunEvidence(evidenceDirectory, runId, 'source-baseline', 'captured', { files: await collectSourceBaseline() });
     stage = 'cluster-startup';
     emitProgress(runId, stage, 'started', ISOLATED_RUNNER_LIMITS.clusterStartupMs);
     await startCluster({
@@ -738,6 +809,7 @@ async function runIsolatedRegression() {
     const testArgs = targetPattern
       ? ['--import', 'tsx', '--test', ...reporterArgs, `--test-name-pattern=${targetPattern}`, 'tests/accountDeletionDatabase.test.mjs']
       : ['--import', 'tsx', '--test', '--test-concurrency=1', ...reporterArgs, 'tests/*.test.mjs'];
+    const testStarted = process.hrtime.bigint();
     await recordRunEvidence(evidenceDirectory, runId, 'test-process', 'started', { targeted: Boolean(targetPattern) });
     let testOutput;
     try {
@@ -747,11 +819,13 @@ async function runIsolatedRegression() {
         timeoutMs: ISOLATED_RUNNER_LIMITS.integratedTestMs,
         stage: targetPattern ? 'targeted-account-deletion-test' : 'integrated-tests',
         runId,
-        outputFile: path.join(root, 'regression.log'),
+        outputFile: path.join(evidenceDirectory, 'console.log'),
+        evidenceFile: path.join(evidenceDirectory, 'process-output.jsonl'),
       });
-      await recordRunEvidence(evidenceDirectory, runId, 'test-process', 'completed', { exitCode: testOutput.exitCode });
+      await verifyStructuredTestEvidence(path.join(evidenceDirectory, 'tests.jsonl'), runId);
+      await recordRunEvidence(evidenceDirectory, runId, 'test-process', 'completed', { exitCode: testOutput.exitCode, elapsedMs: Number((process.hrtime.bigint() - testStarted) / 1000000n) });
     } catch (error) {
-      await recordRunEvidence(evidenceDirectory, runId, 'test-process', 'failed', { exitCode: error.exitCode ?? null, timedOut: Boolean(error.timedOut) });
+      await recordRunEvidence(evidenceDirectory, runId, 'test-process', 'failed', { exitCode: error.exitCode ?? null, timedOut: Boolean(error.timedOut), elapsedMs: Number((process.hrtime.bigint() - testStarted) / 1000000n) });
       throw error;
     }
     const testSummary = summarizeTestOutput(testOutput.stdout + testOutput.stderr);
@@ -781,6 +855,7 @@ async function runIsolatedRegression() {
     clearTimeout(watchdog);
     clearInterval(heartbeat);
     stage = 'cleanup';
+    const cleanupStarted = process.hrtime.bigint();
     emitProgress(runId, stage, 'started', ISOLATED_RUNNER_LIMITS.cleanupMs);
     process.removeListener('SIGINT', handleSignal);
     process.removeListener('SIGTERM', handleSignal);
@@ -800,39 +875,55 @@ async function runIsolatedRegression() {
           emitProgress(runId, 'cleanup', 'completed', ISOLATED_RUNNER_LIMITS.shutdownMs, 'no live postmaster.pid or isolated listener');
           return;
         }
-        if (evidenceDirectory) await recordRunEvidence(evidenceDirectory, runId, 'postgres-shutdown', 'started', { pid });
+        const shutdownStarted = process.hrtime.bigint();
+        const observations = {};
+        let probes = 0;
+        const observe = (name) => {
+          if (!observations[name]) observations[name] = { elapsedMs: Number((process.hrtime.bigint() - shutdownStarted) / 1000000n), utc: new Date().toISOString() };
+        };
+        if (evidenceDirectory) await recordRunEvidence(evidenceDirectory, runId, 'postgres-shutdown', 'started', { pid, monotonicStartNs: shutdownStarted.toString() });
         try {
-          if (pidFilePid) await runCommand(pgCtl, ['-D', directory, '-m', 'fast', '-W', 'stop'], { timeoutMs: ISOLATED_RUNNER_LIMITS.shutdownMs, stage: 'pg_ctl-stop-request', runId });
+          if (pidFilePid) {
+            const stopStarted = process.hrtime.bigint();
+            if (evidenceDirectory) await recordRunEvidence(evidenceDirectory, runId, 'postgres-stop-request', 'started');
+            const stopped = await runCommand(pgCtl, ['-D', directory, '-m', 'fast', '-W', 'stop'], { timeoutMs: ISOLATED_RUNNER_LIMITS.shutdownMs, stage: 'pg_ctl-stop-request', runId });
+            if (evidenceDirectory) await recordRunEvidence(evidenceDirectory, runId, 'postgres-stop-request', 'completed', { exitCode: stopped.exitCode, elapsedMs: Number((process.hrtime.bigint() - stopStarted) / 1000000n) });
+          }
           emitProgress(runId, 'postgres-shutdown', 'started', ISOLATED_RUNNER_LIMITS.cleanupMs, `waiting for owned postmaster pid=${pid}`);
           await waitForOwnedShutdown(async () => {
+            probes += 1;
             const currentPid = await readPostmasterIdentity(directory, true);
             if (currentPid && currentPid !== pid) throw new Error('Postmaster identity changed during shutdown.');
-            if (currentPid || await portIsListening(approvedPort)) return false;
+            if (!currentPid) observe('pidFileMissing');
+            const listening = await portIsListening(approvedPort);
+            if (!listening) observe('listenerClosed');
+            let processGone = false;
             try {
               process.kill(pid, 0);
-              return false;
             } catch (error) {
-              if (error.code === 'ESRCH') return true;
-              throw error;
+              if (error.code !== 'ESRCH') throw error;
+              processGone = true;
+              observe('processGone');
             }
+            return !currentPid && !listening && processGone;
           }, ISOLATED_RUNNER_LIMITS.cleanupMs);
         } catch (error) {
-          if (evidenceDirectory) await recordRunEvidence(evidenceDirectory, runId, 'postgres-shutdown', 'failed', { pid });
+          if (evidenceDirectory) await recordRunEvidence(evidenceDirectory, runId, 'postgres-shutdown', 'failed', { pid, elapsedMs: Number((process.hrtime.bigint() - shutdownStarted) / 1000000n), probes, observations });
           throw error;
         }
-        if (evidenceDirectory) await recordRunEvidence(evidenceDirectory, runId, 'postgres-shutdown', 'completed', { pid });
+        if (evidenceDirectory) await recordRunEvidence(evidenceDirectory, runId, 'postgres-shutdown', 'completed', { pid, elapsedMs: Number((process.hrtime.bigint() - shutdownStarted) / 1000000n), probes, observations });
         emitProgress(runId, 'postgres-shutdown', 'completed', ISOLATED_RUNNER_LIMITS.cleanupMs, `owned postmaster pid=${pid} exited and isolated listener closed`);
       },
       });
       await fs.rm(lockDirectory, { recursive: true, force: false });
     } catch (error) {
       if (evidenceDirectory) {
-        await recordRunEvidence(evidenceDirectory, runId, 'cleanup', 'failed');
+        await recordRunEvidence(evidenceDirectory, runId, 'cleanup', 'failed', { elapsedMs: Number((process.hrtime.bigint() - cleanupStarted) / 1000000n) });
         await recordRunEvidence(evidenceDirectory, runId, 'runner', 'failed', { exitCode: 1 });
       }
       throw error;
     }
-    if (evidenceDirectory) await recordRunEvidence(evidenceDirectory, runId, 'cleanup', 'completed');
+    if (evidenceDirectory) await recordRunEvidence(evidenceDirectory, runId, 'cleanup', 'completed', { elapsedMs: Number((process.hrtime.bigint() - cleanupStarted) / 1000000n) });
     emitProgress(runId, 'cleanup', 'completed', ISOLATED_RUNNER_LIMITS.cleanupMs);
     if (interrupted) {
       if (evidenceDirectory) await recordRunEvidence(evidenceDirectory, runId, 'runner', 'failed', { exitCode: 1, interrupted: true });

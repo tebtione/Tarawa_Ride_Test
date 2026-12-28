@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createRunEvidence, recordRunEvidence, runCommand, sanitizeOutput } from './run-isolated-regression.mjs';
+import { collectSourceBaseline, createRunEvidence, recordRunEvidence, runCommand, sanitizeOutput, verifyStructuredTestEvidence } from './run-isolated-regression.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const safeKeys = [
@@ -27,7 +27,8 @@ export function buildOfflineProfile(parent, runId, evidenceDirectory, focused = 
     RUN_ACCOUNT_DELETION_DB_TESTS: '0', RUN_ISOLATED_AUTH_TESTS: '0', RUN_REHEARSAL_AUTH_TESTS: '0',
     DATABASE_URL: '', DEVELOPMENT_TEST_DATABASE_URL: '', SQL_HOST: '', SQL_PORT: '', SQL_USER: '', SQL_PASSWORD: '', SQL_DB_NAME: '',
     GOOGLE_APPLICATION_CREDENTIALS: '', FIREBASE_CONFIG: '', FIREBASE_AUTH_EMULATOR_HOST: '', STRIPE_SECRET_KEY: '',
-    TARAWA_DATABASE_RUN_ID: runId,
+    TARAWA_DATABASE_RUN_ID: runId, TARAWA_OFFLINE_TEST_MODE: '1', TARAWA_TEST_USE_MOCK_FIREBASE: '1',
+    FIREBASE_PROJECT_ID: 'tarawa-ride-web-test',
   });
   const args = [
     '--import', 'tsx', '--test', '--test-concurrency=1',
@@ -46,12 +47,15 @@ async function main() {
   const runId = randomUUID();
   const evidenceDirectory = await createRunEvidence(path.join(root, '.tarawa-run-evidence'), runId);
   const profile = buildOfflineProfile(process.env, runId, evidenceDirectory, focused);
+  await recordRunEvidence(evidenceDirectory, runId, 'source-baseline', 'captured', { files: await collectSourceBaseline() });
   await recordRunEvidence(evidenceDirectory, runId, 'offline-test-process', 'started', { profile: 'serial', focused });
   try {
     const result = await runCommand(profile.command, profile.args, {
       cwd: root, env: profile.env, timeoutMs: 720000, stage: 'offline-serial-tests', runId,
       outputFile: path.join(evidenceDirectory, 'console.log'),
+      evidenceFile: path.join(evidenceDirectory, 'process-output.jsonl'),
     });
+    await verifyStructuredTestEvidence(path.join(evidenceDirectory, 'tests.jsonl'), runId, { allowSkipped: true });
     await recordRunEvidence(evidenceDirectory, runId, 'offline-test-process', 'completed', { exitCode: result.exitCode });
     await recordRunEvidence(evidenceDirectory, runId, 'offline-runner', 'completed', { exitCode: 0 });
     process.stdout.write(sanitizeOutput(result.stdout + result.stderr));

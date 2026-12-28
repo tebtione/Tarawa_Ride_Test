@@ -65,12 +65,21 @@ async function main() {
           );
         },
         async deleteUser(projectId, firebaseUid) {
+          const fingerprint = createHash('sha256').update(`${projectId}:${firebaseUid}`).digest('hex');
           await pool.query(
             `INSERT INTO account_deletion_mock_provider_calls (provider_uid_fingerprint, operation)
              VALUES ($1, 'delete') ON CONFLICT (provider_uid_fingerprint,operation)
              DO UPDATE SET call_count=account_deletion_mock_provider_calls.call_count+1`,
-            [createHash('sha256').update(`${projectId}:${firebaseUid}`).digest('hex')]
+            [fingerprint]
           );
+          if (process.env.ACCOUNT_DELETION_IDEMPOTENT_MOCK === '1') {
+            const effect = await pool.query(
+              `INSERT INTO account_deletion_mock_provider_calls (provider_uid_fingerprint, operation)
+               VALUES ($1, 'effect') ON CONFLICT (provider_uid_fingerprint,operation) DO NOTHING RETURNING operation`,
+              [fingerprint]
+            );
+            if (!effect.rowCount) throw Object.assign(new Error('Synthetic provider account is absent.'), { code: 'auth/user-not-found' });
+          }
         },
       };
       const result = await processOneAccountDeletion(
@@ -86,7 +95,11 @@ async function main() {
 
     throw new Error('Synthetic deletion child mode is invalid.');
   } finally {
+    const before = { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount };
     await pool.end();
+    if (before.total !== before.idle || before.waiting !== 0 || pool.totalCount !== 0 || pool.idleCount !== 0 || pool.waitingCount !== 0) {
+      throw new Error('Synthetic worker pool teardown was incomplete.');
+    }
     if (process.connected) process.disconnect();
   }
 }
