@@ -1,10 +1,60 @@
 # Final Controlled Synthetic Integrated Security Validation Report
 
-## Verdict
+## Current Milestone Verdict
 
-**NO-GO: mandatory preflight stopped before PostgreSQL startup.** No integrated run was started, no run identifier was allocated, and no schema or integrated test stage executed. Test-process exit code, runner exit code, PostgreSQL shutdown duration, and new-run provider effects are therefore **not applicable**, not zero or passing results.
+**NO-GO: mandatory preflight stopped before PostgreSQL startup.** No fresh run identifier was allocated, no synthetic workspace or cluster was created, and no schema or integrated test stage executed. Test-process exit code, runner exit code, provider effects, and PostgreSQL shutdown timing are not applicable.
 
-The authorization required mock-only live-service isolation and complete sanitized failure evidence. The current qualified implementation does not establish those requirements fail closed. No source, test, runner security configuration, deadline, or prior readiness report was modified during this milestone. No remediation or retry was performed.
+## Current Milestone Preflight
+
+- Previous report: `NATIVE_CANCELLATION_REMEDIATION_AND_OFFLINE_PREFLIGHT_READINESS_REPORT.md`
+- Previous report SHA-256: `76D092260C784CA4E70106C96FCF5F4659974ED96B05E791501D4F2DA6F0B4FC`, verified unchanged.
+- Native cancellation: 349 ms; exit 1; no timeout; child `testAborted`, parent `subtestsFailed`.
+- Evidence-retention suite: 11 passed, 0 failed.
+- Firebase isolation suite: 7 passed, 0 failed.
+- Focused offline suite: 97 passed, 0 failed.
+- Complete offline regression: 328 passed, 6 skipped, 0 failed, 0 cancelled.
+- TypeScript lint, production build, offline-synthetic build, and bundle separation passed in the previous milestone.
+- Existing APK SHA-256 remains `F954D5FA978C2700A2DE569C4C235936B68306DF02A6631C1A42CD7A3FFBA3E6`.
+
+### Decisive Firebase Blocker
+
+The current Admin provider is guarded: `src/lib/firebase-admin.ts` uses `createFirebaseAdminAuth` and `src/lib/firebaseAdminProvider.ts` rejects missing synthetic configuration and inherited live credential indicators before mock selection.
+
+The separate browser module [src/lib/firebase.ts](src/lib/firebase.ts) still imports `firebase/app` and calls `initializeApp(firebaseConfig)` at module scope when no app exists. It has no synthetic/database/run-ID guard. [src/context/AuthContext.tsx](src/context/AuthContext.tsx) imports that module. The 7/7 Admin suite and worker-restart checks do not execute or guard this browser module, so complete synthetic live-SDK prevention is not established.
+
+Historical 8/8 Firebase/profile text is not treated as equivalent to the current 7/7 inventory. Count reconciliation does not prove equivalent assertion coverage. The browser gap prevents a complete synthetic-integrated preflight.
+
+### Failure Evidence
+
+The complete offline evidence remains retained in `.tarawa-run-evidence/9fa811ff-eeca-4207-b965-b423c200f3e6`:
+
+- `console.log`: 31733 bytes
+- `lifecycle.jsonl`: 17470 bytes
+- `process-output.jsonl`: 78895 bytes
+- `tests.jsonl`: 184798 bytes
+
+The evidence tail retained 328 passed, 6 skipped, 0 failed. The evidence-retention suite also passed 11/11, including cancellation, partial evidence, timeout, write failure, unexpected exit, parent/child relationships, and cleanup failure.
+
+### Resource and Runtime Checks
+
+Three bounded samples showed CPU 11.54%, 11.11%, and 7.95%; available RAM 2393, 2421, and 2427 MB; committed memory approximately 9.54, 9.51, and 9.50 GB; pages input 0, 29.15, and 0/sec; pages output 0/sec; and disk queue 0.
+
+Port 5433: 0 listeners. Port 5432: original listener remained visible but was not contacted. The original `postgresql-x64-19` service remained running as PID 3924. No synthetic cluster, independent runner lock, `.tarawa-independent-synthetic` workspace, or synthetic PostgreSQL process was found.
+
+The 120-second owned PostgreSQL shutdown verification remains configured in `scripts/run-isolated-regression.mjs`; it was not exercised.
+
+### Relevant Source Hashes
+
+- `tests/evidenceRetention.unit.test.mjs`: `B6528C6654D2FECB3BC3BDC6DB5CD3A4E135B485CB9640EB41ABD4AAD72F3753`
+- `tests/firebaseSyntheticIsolation.unit.test.mjs`: `B17C3F6385071811D1CE78EB51EAC4408AF2AD8F8141E548BBD03E5C80B261D7`
+- `scripts/run-isolated-regression.mjs`: `9688619D28E02F3A63CB4B16413F3C0F79F15D978231A8D094E79A8805571104`
+- `scripts/synthetic-test-reporter.mjs`: `13E20FDBC42F69AE59CDF1D02EE424D9C44D25B6D73412B0EBFFFBE56485BCF9`
+- `scripts/durable-test-output.mjs`: `107407B27EF68443443DBBB5C16F2C5C801F6CB47C82A6293F740409D441D4B0`
+- `server.ts`: `5A40F62C4646418537F7B3EC78311514250227C64387A37B50CED53DB3EBF0BA`
+
+## Superseded Historical Snapshot
+
+The sections below describe an earlier preflight snapshot and its historical blockers. They are retained for provenance and must not be interpreted as evidence that no new source or isolation path exists in the current milestone.
 
 ## Prior Baseline
 
@@ -89,6 +139,31 @@ No synthetic PostgreSQL cluster, workspace, lock, or runner was created, so ther
 The preserved legacy markerless directory remained present without the synthetic marker. No full before/after content hash was collected, so unchanged contents are not independently proven. The existing APK SHA-256 remained `F954D5FA978C2700A2DE569C4C235936B68306DF02A6631C1A42CD7A3FFBA3E6`.
 
 No original database connection was intentionally attempted and no original records were intentionally accessed; no independent packet capture was collected. No live Firebase, real account deletion, real financial transaction, ADB, physical-device, APK modification, deployment, or publication operation occurred. No original `.env` file or persistent Windows configuration was changed.
+
+## Current-Milestone Readiness
+
+| Area | Recommendation |
+| --- | --- |
+| Mandatory integrated preflight | NO-GO |
+| Complete synthetic integrated regression | NO-GO; not started |
+| Authentication and authorization security | NO-GO for complete integrated acceptance |
+| Isolated account deletion security | NO-GO for complete integrated acceptance |
+| Provider recovery and idempotency | NO-GO for complete integrated acceptance |
+| Concurrent worker reliability | NO-GO for complete integrated acceptance |
+| Firebase mock isolation | NO-GO for complete synthetic browser/Admin isolation |
+| Failure-evidence retention | GO for the tested scope |
+| Database isolation | GO for static/offline scope; integrated execution not started |
+| PostgreSQL shutdown reliability | NO-GO for complete integrated acceptance |
+| Utah County synthetic ride functionality | NO-GO for complete integrated acceptance |
+| Kiribati synthetic ride functionality | NO-GO for complete integrated acceptance |
+| Prepare updated synthetic Android APK | NO-GO pending separately authorized acceptance |
+| Controlled physical Android testing | NO-GO |
+| Live Firebase integration | NO-GO |
+| Live account deletion | NO-GO |
+| Google Play internal testing | NO-GO |
+| Apple App Store publication | NO-GO |
+
+No PostgreSQL startup, source remediation, integrated retry, Android action, live Firebase operation, or live account deletion occurred.
 
 ## Readiness
 

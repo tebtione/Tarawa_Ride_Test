@@ -1,0 +1,35 @@
+{
+  "runId": "2026-12-28-browser-qualification",
+  "url": "http://127.0.0.1:4173/",
+  "rendered": {
+    "title": "Tarawa Ride — Ride-Hailing Platform",
+    "href": "http://127.0.0.1:4173/",
+    "readyState": "interactive",
+    "rootText": "",
+    "bodyText": "",
+    "rootChildren": 0
+  },
+  "screenshots": [
+    "C:\\Users\\tebak\\OneDrive\\Desktop\\Tarawa_Ride_Test\\.tarawa-browser-qual-2026-12-28\\synthetic-browser.png"
+  ],
+  "externalRequests": [
+    {
+      "url": "https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap",
+      "type": "Stylesheet",
+      "requestId": "9560.3"
+    }
+  ],
+  "requestCount": 31,
+  "networkFailures": [
+    {
+      "requestId": "9560.3",
+      "errorText": "net::ERR_NAME_NOT_RESOLVED",
+      "blockedReason": null
+    }
+  ],
+  "consoleMessages": [],
+  "exceptions": [],
+  "firebaseRequestMatches": [
+    "https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+  ]
+}

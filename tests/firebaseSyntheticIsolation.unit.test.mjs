@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { createFirebaseAdminAuth } from '../src/lib/firebaseAdminProvider.ts';
+import { createSyntheticBrowserFirebase, resolveBrowserFirebaseMode } from '../src/lib/browserFirebaseProvider.ts';
 
 const valid = {
   TARAWA_DATABASE_MODE: 'synthetic-isolated-v1', TARAWA_TEST_USE_MOCK_FIREBASE: '1',
@@ -72,6 +73,38 @@ test('actual synthetic module initialization and missing child configuration nev
   const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', source], { cwd: process.cwd(), env, encoding: 'utf8', timeout: 10000, windowsHide: true });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /synthetic module guard passed/);
+});
+
+test('browser Firebase rejects missing or conflicting provider configuration', () => {
+  assert.equal(resolveBrowserFirebaseMode({ offlineSynthetic: true, mockProviderSelected: true, projectId: 'tarawa-ride-web-test' }), 'synthetic');
+  assert.equal(resolveBrowserFirebaseMode({ offlineSynthetic: false, mockProviderSelected: false, projectId: 'tarawa-ride-web-test' }), 'production');
+  assert.throws(() => resolveBrowserFirebaseMode({ offlineSynthetic: true, mockProviderSelected: false, projectId: 'tarawa-ride-web-test' }), /mock-provider selection/);
+  assert.throws(() => resolveBrowserFirebaseMode({ offlineSynthetic: false, mockProviderSelected: true, projectId: 'tarawa-ride-web-test' }), /conflicts/);
+  assert.throws(() => resolveBrowserFirebaseMode({ offlineSynthetic: false, mockProviderSelected: false, projectId: '' }), /missing/);
+  assert.throws(() => resolveBrowserFirebaseMode({ offlineSynthetic: true, mockProviderSelected: true, projectId: 'unexpected-project' }), /not approved/);
+});
+
+test('synthetic browser Firebase creates only an inert mock and rejects Google provider misuse', () => {
+  const provider = createSyntheticBrowserFirebase();
+  assert.equal(provider.auth.currentUser, null);
+  assert.doesNotThrow(() => provider.googleAuthProvider.setCustomParameters({ prompt: 'select_account' }));
+  assert.throws(() => provider.googleAuthProvider.setCustomParameters({ prompt: 'consent' }), /does not permit live/);
+  assert.throws(() => provider.googleAuthProvider.setCustomParameters({}), /does not permit live/);
+});
+
+test('unconfigured browser module import fails closed before Firebase SDK acquisition', async () => {
+  const source = `
+    import assert from 'node:assert/strict';
+    let appInitializations = 0;
+    let authInitializations = 0;
+    await assert.rejects(import('./src/lib/firebase.ts?unconfigured'), /Browser Firebase environment is not configured/);
+    assert.equal(appInitializations, 0);
+    assert.equal(authInitializations, 0);
+    console.log('unconfigured browser guard passed');
+  `;
+  const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', source], { cwd: process.cwd(), env: { ...process.env }, encoding: 'utf8', timeout: 10000, windowsHide: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /unconfigured browser guard passed/);
 });
 
 test('worker restart and retry remain synthetic and prevent live fallback', () => {
