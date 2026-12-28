@@ -17,7 +17,7 @@
     "build:mobile": "vite build && npx cap sync",
     "build:offline-mobile": "vite build --mode offline-synthetic",
     "cap:sync": "npx cap sync",
-    "build:android-offline": "vite build --mode offline-synthetic && npx cap sync android",
+    "build:android-offline": "vite build --mode offline-synthetic && node scripts/sync-offline-android-assets.mjs",
     "cap:android": "npx cap open android",
     "cap:ios": "npx cap open ios",
     "preview": "vite preview",

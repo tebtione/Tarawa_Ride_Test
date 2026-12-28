@@ -1,0 +1,43 @@
+{
+	"appId": "com.tarawaride.app.offline",
+	"appName": "Tarawa Ride Offline Test",
+	"webDir": "dist",
+	"backgroundColor": "#1D3D84",
+	"server": {
+		"androidScheme": "https",
+		"iosScheme": "https",
+		"cleartext": false,
+		"allowNavigation": [
+			"accounts.google.com",
+			"*.firebaseapp.com",
+			"*.googleapis.com",
+			"*.run.app"
+		]
+	},
+	"ios": {
+		"contentInset": "automatic",
+		"preferredContentMode": "mobile",
+		"backgroundColor": "#1D3D84",
+		"allowsLinkPreview": false
+	},
+	"android": {
+		"allowMixedContent": false,
+		"backgroundColor": "#1D3D84",
+		"captureInput": true,
+		"webContentsDebuggingEnabled": false
+	},
+	"plugins": {
+		"SplashScreen": {
+			"launchShowDuration": 1500,
+			"launchAutoHide": true,
+			"backgroundColor": "#1D3D84",
+			"androidScaleType": "CENTER_CROP",
+			"showSpinner": false
+		},
+		"StatusBar": {
+			"style": "LIGHT",
+			"backgroundColor": "#451A03",
+			"overlaysWebView": true
+		}
+	}
+}
