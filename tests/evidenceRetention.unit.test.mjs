@@ -184,6 +184,9 @@ test('canceled child result remains a failure in retained structured evidence', 
 test('owned cleanup failure preserves evidence and permits only verified workspace removal', async () => fixture(async (evidenceRoot) => {
   const ownedRun = randomUUID();
   const workspace = resolveIndependentWorkspace(ownedRun);
+  const workspaceParent = path.dirname(workspace);
+  const parentExisted = await fs.stat(workspaceParent).then(() => true, () => false);
+  if (!parentExisted) await fs.mkdir(workspaceParent, { recursive: true });
   const lock = await acquireRunnerLock(ownedRun, path.join(evidenceRoot, 'runner.lock'));
   let created = false;
   try {
@@ -207,5 +210,9 @@ test('owned cleanup failure preserves evidence and permits only verified workspa
     const owner = JSON.parse(await fs.readFile(path.join(lock, 'owner.json'), 'utf8'));
     assert.equal(owner.runId, ownedRun);
     await fs.rm(lock, { recursive: true, force: false });
+    if (!parentExisted) {
+      const remaining = await fs.readdir(workspaceParent).catch(() => []);
+      if (remaining.length === 0) await fs.rmdir(workspaceParent);
+    }
   }
 }));
