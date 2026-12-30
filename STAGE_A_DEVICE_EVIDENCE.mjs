@@ -206,6 +206,49 @@ export function parseHistoricalCleanupEvidence({ stateText, expected }) {
   return { cleanup, termination: 'INCONCLUSIVE' };
 }
 
+function exactSyntheticRecord(value, fields) {
+  if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('Invalid synthetic record.');
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  if (Reflect.ownKeys(value).length !== fields.length || fields.some((field) => !Object.hasOwn(descriptors, field) || !Object.hasOwn(descriptors[field], 'value'))) throw new Error('Invalid synthetic record.');
+  return Object.fromEntries(fields.map((field) => [field, descriptors[field].value]));
+}
+
+export function classifyStageB2SyntheticFixture(input) {
+  const outcome = (simulation, reason) => Object.freeze({ classification: 'INCONCLUSIVE', simulation, reason });
+  try {
+    const root = exactSyntheticRecord(input, ['mode', 'expected', 'observed', 'completion', 'closure', 'cleanup']);
+    if (root.mode !== 'SYNTHETIC_MOCK_ONLY') return outcome('REJECTED', 'WRONG_MODE');
+    const expected = exactSyntheticRecord(root.expected, ['runId', 'parentPid', 'parentStart', 'childPid', 'childStart', 'parentSid', 'childSid', 'parentExecutableSha256', 'childExecutableSha256', 'argumentsSha256']);
+    const observed = exactSyntheticRecord(root.observed, ['runId', 'parentPid', 'parentStart', 'childPid', 'childStart', 'childParentPid', 'childParentStart', 'parentSid', 'childSid', 'parentExecutableSha256', 'childExecutableSha256', 'argumentsSha256', 'parentHandle', 'childHandle', 'parentOpen', 'childOpen', 'handlesValid']);
+    const completion = exactSyntheticRecord(root.completion, ['runId', 'childHandle', 'childPid', 'childStart', 'wait', 'exitQuerySucceeded', 'exitCode']);
+    const closure = exactSyntheticRecord(root.closure, ['parentHandle', 'parentCloseCalls', 'parentCloseSucceeded', 'childHandle', 'childCloseCalls', 'childCloseSucceeded']);
+    const cleanup = exactSyntheticRecord(root.cleanup, ['verified', 'interrupted', 'resourceViolation']);
+    const pid = (value) => Number.isSafeInteger(value) && value > 0 && value <= 0xffffffff;
+    const filetime = (value) => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value) && BigInt(value) <= 0xffffffffffffffffn;
+    if (typeof expected.runId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(expected.runId) ||
+        !pid(expected.parentPid) || !pid(expected.childPid) || expected.parentPid === expected.childPid ||
+        !filetime(expected.parentStart) || !filetime(expected.childStart) || BigInt(expected.parentStart) >= BigInt(expected.childStart) ||
+        typeof expected.parentSid !== 'string' || !/^S-1-(?:\d+-){1,14}\d+$/.test(expected.parentSid) ||
+        typeof expected.childSid !== 'string' || !/^S-1-(?:\d+-){1,14}\d+$/.test(expected.childSid) ||
+        typeof expected.parentExecutableSha256 !== 'string' || !/^[A-F0-9]{64}$/.test(expected.parentExecutableSha256) ||
+        typeof expected.childExecutableSha256 !== 'string' || !/^[A-F0-9]{64}$/.test(expected.childExecutableSha256) ||
+        typeof expected.argumentsSha256 !== 'string' || !/^[A-F0-9]{64}$/.test(expected.argumentsSha256)) return outcome('REJECTED', 'INVALID_CONTEXT');
+    const identityFields = ['runId', 'parentPid', 'parentStart', 'childPid', 'childStart', 'parentSid', 'childSid', 'parentExecutableSha256', 'childExecutableSha256', 'argumentsSha256'];
+    if (identityFields.some((field) => observed[field] !== expected[field]) || observed.childParentPid !== expected.parentPid ||
+        observed.childParentStart !== expected.parentStart || observed.parentOpen !== 'OPENED' || observed.childOpen !== 'OPENED' || observed.handlesValid !== true ||
+        typeof observed.parentHandle !== 'string' || !/^mock-parent-[a-z0-9]{1,32}$/.test(observed.parentHandle) ||
+        typeof observed.childHandle !== 'string' || !/^mock-child-[a-z0-9]{1,32}$/.test(observed.childHandle)) return outcome('REJECTED', 'IDENTITY_MISMATCH');
+    if (completion.runId !== expected.runId || completion.childHandle !== observed.childHandle || completion.childPid !== expected.childPid ||
+        completion.childStart !== expected.childStart || completion.wait !== 'SIGNALED' || completion.exitQuerySucceeded !== true || completion.exitCode !== 0) return outcome('REJECTED', 'COMPLETION_UNVERIFIED');
+    if (closure.parentHandle !== observed.parentHandle || closure.childHandle !== observed.childHandle || closure.parentCloseCalls !== 1 ||
+        closure.childCloseCalls !== 1 || closure.parentCloseSucceeded !== true || closure.childCloseSucceeded !== true) return outcome('REJECTED', 'CLOSURE_UNVERIFIED');
+    if (cleanup.verified !== true || cleanup.interrupted !== false || cleanup.resourceViolation !== false) return outcome('REJECTED', 'CLEANUP_OR_ISOLATION_UNVERIFIED');
+    return outcome('CONSISTENT', 'RUNTIME_EVIDENCE_REQUIRED');
+  } catch {
+    return outcome('REJECTED', 'MALFORMED_FIXTURE');
+  }
+}
+
 export function parseDeviceProperty(output) {
   const text = boundedOutput(output);
   if (!text.endsWith('\n')) throw new Error('Truncated device property.');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,7 @@ import {
   decideDeviceAction,
   isWatchdogHeartbeatHealthy,
   sanitizeAndroidLogLine,
+  sanitizeUiXml,
   redactSensitiveText,
   selectSanitizedAndroidLogRecords,
   parseAndroidProcessLifecycleLine,
@@ -21,6 +22,60 @@ import {
 } from '../ANDROID_SYNTHETIC_TEST_SUPERVISOR.mjs';
 
 const watchdogScript = fileURLToPath(new URL('../ANDROID_SYNTHETIC_TEST_SUPERVISOR.mjs', import.meta.url));
+
+test('UI sanitizer emits only allowlisted structural boolean fields', () => {
+  const xml = '<hierarchy rotation="0" extra="SYNTH_ROOT_941"><node text="SYNTH_TEXT_341" content-desc="SYNTH_DESC_517" resource-id="SYNTH_ID_773" clickable="true" checked="false" enabled="SYNTH_BAD_214"><node text="&#83;YNTH_ENCODED_628" custom="SYNTH_NESTED_927" selected="true"/></node></hierarchy>';
+  const sanitized = sanitizeUiXml(xml);
+  assert.equal(sanitized, '<hierarchy><node checked="false" clickable="true"><node selected="true"/></node></hierarchy>');
+  assert.doesNotMatch(sanitized, /SYNTH|resource-id|content-desc|text=|custom|rotation/);
+});
+
+test('UI sanitizer rejects malformed, unsafe, oversized and unexpected XML without echoing input', () => {
+  const inputs = [
+    '<hierarchy><node text="SYNTH_BAD_XML_104">',
+    '<hierarchy><node></hierarchy>',
+    '<hierarchy><unexpected text="SYNTH_ELEMENT_337"/></hierarchy>',
+    '<!DOCTYPE hierarchy [<!ENTITY x "SYNTH_ENTITY_481">]><hierarchy><node text="&x;"/></hierarchy>',
+    `<hierarchy>${'<node>'.repeat(66)}${'</node>'.repeat(66)}</hierarchy>`,
+    `<hierarchy>${'x'.repeat(1024 * 1024)}</hierarchy>`,
+    null,
+  ];
+  for (const input of inputs) {
+    assert.throws(() => sanitizeUiXml(input), (error) => error.message === 'UI XML rejected by the evidence sanitizer.');
+  }
+});
+
+test('UI sanitizer does not print malformed synthetic input or parser diagnostics', () => {
+  const script = "import { sanitizeUiXml } from './ANDROID_SYNTHETIC_TEST_SUPERVISOR.mjs'; try { sanitizeUiXml('<hierarchy><node text=\\\"SYNTH_STDERR_720\\\">'); } catch { process.stdout.write('rejected'); }";
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: resolve('.'), encoding: 'utf8', windowsHide: true });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, 'rejected');
+  assert.equal(result.stderr, '');
+});
+
+test('disabled UI capture never invokes transport or changes evidence under failure and concurrency', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tarawa-ui-denied-'));
+  try {
+    const existing = join(directory, 'existing-evidence.txt');
+    await writeFile(existing, 'SYNTH_EXISTING_856', { flag: 'wx' });
+    const baseline = await readdir(directory);
+    let calls = 0;
+    const supervisor = new AndroidSyntheticTestSupervisor({
+      session: { sessionId: 'offline-ui-fixture', evidenceDirectory: directory },
+      sessionPath: join(directory, 'session.json'),
+      runner: () => { calls += 1; throw new Error('SYNTH_TRANSPORT_603'); },
+    });
+    const outputs = [existing, join(directory, 'missing', 'denied.xml'), '\0', ...Array.from({ length: 20 }, (_, index) => join(directory, `concurrent-${index}.xml`))];
+    await Promise.all(outputs.map(async (outputPath) => {
+      await assert.rejects(supervisor.runDeviceAction('dumpUi', { outputPath }), (error) => error.message === 'UI dump capture is disabled pending a verified evidence-safe mechanism.');
+    }));
+    assert.equal(calls, 0);
+    assert.deepEqual(await readdir(directory), baseline);
+    assert.equal(await readFile(existing, 'utf8'), 'SYNTH_EXISTING_856');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 function decision({ now, actionDeadline = 1000n, hardDeadline = 2000n, watchdogHealthy = true, action = 'tap' }) {
   return decideDeviceAction({

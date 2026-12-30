@@ -1,9 +1,70 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { boundedOutput, parseAndroidSdk, parseApkHash, parseBootId, parseConnectedDevices, parseDeviceProperty, parseHistoricalCleanupEvidence, parseNetworkEvidence, parsePackagePath, parsePackageUid, parseProcessInstance, parseProcessList, parseStrictEvidenceJson, parseWatchdogEvidence } from '../STAGE_A_DEVICE_EVIDENCE.mjs';
+import { boundedOutput, classifyStageB2SyntheticFixture, parseAndroidSdk, parseApkHash, parseBootId, parseConnectedDevices, parseDeviceProperty, parseHistoricalCleanupEvidence, parseNetworkEvidence, parsePackagePath, parsePackageUid, parseProcessInstance, parseProcessList, parseStrictEvidenceJson, parseWatchdogEvidence } from '../STAGE_A_DEVICE_EVIDENCE.mjs';
 
 const apkPath = '/data/app/~~mock/app.mock/base.apk';
+
+function syntheticCompletionFixture() {
+  const expected = { runId: '01234567-89ab-4cde-8f01-23456789abcd', parentPid: 101, parentStart: '133000000000000000', childPid: 202,
+    childStart: '133000000000000001', parentSid: 'S-1-5-21-1-2-3-1000', childSid: 'S-1-5-21-1-2-3-1000', parentExecutableSha256: 'A'.repeat(64), childExecutableSha256: 'A'.repeat(64), argumentsSha256: 'B'.repeat(64) };
+  return { mode: 'SYNTHETIC_MOCK_ONLY', expected,
+    observed: { ...expected, childParentPid: expected.parentPid, childParentStart: expected.parentStart, parentHandle: 'mock-parent-1', childHandle: 'mock-child-1', parentOpen: 'OPENED', childOpen: 'OPENED', handlesValid: true },
+    completion: { runId: expected.runId, childHandle: 'mock-child-1', childPid: expected.childPid, childStart: expected.childStart, wait: 'SIGNALED', exitQuerySucceeded: true, exitCode: 0 },
+    closure: { parentHandle: 'mock-parent-1', parentCloseCalls: 1, parentCloseSucceeded: true, childHandle: 'mock-child-1', childCloseCalls: 1, childCloseSucceeded: true },
+    cleanup: { verified: true, interrupted: false, resourceViolation: false } };
+}
+
+test('consistent synthetic process completion never authorizes a runtime PASS', () => {
+  assert.deepEqual(classifyStageB2SyntheticFixture(syntheticCompletionFixture()), { classification: 'INCONCLUSIVE', simulation: 'CONSISTENT', reason: 'RUNTIME_EVIDENCE_REQUIRED' });
+});
+
+test('synthetic completion rejects non-string identity without coercing it', () => {
+  const fixture = syntheticCompletionFixture();
+  let coerced = false;
+  fixture.expected.childSid = { toString() { coerced = true; return 'S-1-5-21-1-2-3-1000'; } };
+  const result = classifyStageB2SyntheticFixture(fixture);
+  assert.equal(result.classification, 'INCONCLUSIVE');
+  assert.equal(result.simulation, 'REJECTED');
+  assert.equal(coerced, false);
+});
+
+for (const [name, mutate] of [
+  ['wrong mode', (fixture) => { fixture.mode = 'LIVE'; }],
+  ['invalid run ID', (fixture) => { fixture.expected.runId = 'invalid'; }],
+  ['incorrect child identity', (fixture) => { fixture.observed.childPid = 203; }],
+  ['incorrect parent identity', (fixture) => { fixture.observed.childParentPid = 999; }],
+  ['PID reuse with changed creation time', (fixture) => { fixture.completion.childStart = '133000000000000002'; }],
+  ['parent creation timestamp mismatch', (fixture) => { fixture.observed.childParentStart = '133000000000000003'; }],
+  ['unexpected parent executable', (fixture) => { fixture.observed.parentExecutableSha256 = 'C'.repeat(64); }],
+  ['unexpected child executable', (fixture) => { fixture.observed.childExecutableSha256 = 'C'.repeat(64); }],
+  ['unexpected arguments', (fixture) => { fixture.observed.argumentsSha256 = 'D'.repeat(64); }],
+  ['wrong parent SID', (fixture) => { fixture.observed.parentSid = 'S-1-5-21-1-2-3-9999'; }],
+  ['wrong child SID', (fixture) => { fixture.observed.childSid = 'S-1-5-21-1-2-3-9999'; }],
+  ['parent handle access denied', (fixture) => { fixture.observed.parentOpen = 'ACCESS_DENIED'; }],
+  ['child handle access denied', (fixture) => { fixture.observed.childOpen = 'ACCESS_DENIED'; }],
+  ['invalid process handle', (fixture) => { fixture.observed.handlesValid = false; }],
+  ['process timeout', (fixture) => { fixture.completion.wait = 'TIMEOUT'; }],
+  ['failed exit query', (fixture) => { fixture.completion.exitQuerySucceeded = false; }],
+  ['nonzero exit', (fixture) => { fixture.completion.exitCode = 1; }],
+  ['still-active exit code', (fixture) => { fixture.completion.exitCode = 259; }],
+  ['missing completion evidence', (fixture) => { delete fixture.completion.wait; }],
+  ['handle closure failure', (fixture) => { fixture.closure.childCloseSucceeded = false; }],
+  ['duplicate handle closure', (fixture) => { fixture.closure.parentCloseCalls = 2; }],
+  ['handle mismatch at closure', (fixture) => { fixture.closure.childHandle = 'mock-child-other'; }],
+  ['interrupted execution', (fixture) => { fixture.cleanup.interrupted = true; }],
+  ['incomplete cleanup', (fixture) => { fixture.cleanup.verified = false; }],
+  ['unauthorized resource access', (fixture) => { fixture.cleanup.resourceViolation = true; }],
+  ['unexpected evidence field', (fixture) => { fixture.completion.extra = 'synthetic-only'; }],
+]) {
+  test(`synthetic completion rejects ${name} without runtime PASS`, () => {
+    const fixture = syntheticCompletionFixture();
+    mutate(fixture);
+    const result = classifyStageB2SyntheticFixture(fixture);
+    assert.equal(result.classification, 'INCONCLUSIVE');
+    assert.equal(result.simulation, 'REJECTED');
+  });
+}
 
 test('device enumeration accepts only complete unambiguous records', () => {
   assert.deepEqual(parseConnectedDevices('List of devices attached\r\nMOCK\tdevice product:fixture\r\n\r\n'), [{ serial: 'MOCK', state: 'device' }]);

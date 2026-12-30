@@ -4,6 +4,7 @@ import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { DOMImplementation, DOMParser, XMLSerializer } from '@xmldom/xmldom';
 
 export const SYNTHETIC_PACKAGE = 'com.tarawaride.app.offline';
 export const SYNTHETIC_COMPONENT = `${SYNTHETIC_PACKAGE}/.MainActivity`;
@@ -81,11 +82,37 @@ export function redactSensitiveText(value) {
 }
 
 export function sanitizeUiXml(xml) {
-  return String(xml)
-    .replace(/\s(text|content-desc)="([^"]*)"/g, (attribute, name, value) => {
-      const safe = redactSensitiveText(value);
-      return ` ${name}="${safe}"`;
-    });
+  try {
+    if (typeof xml !== 'string' || Buffer.byteLength(xml, 'utf8') > 1024 * 1024 || /<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) throw new Error();
+    const document = new DOMParser({ onError: () => { throw new Error(); } }).parseFromString(xml, 'application/xml');
+    const root = document.documentElement;
+    if (!root || root.nodeName !== 'hierarchy' || root.namespaceURI || document.doctype) throw new Error();
+    const output = new DOMImplementation().createDocument(null, 'hierarchy', null);
+    const allowed = ['checkable', 'checked', 'clickable', 'enabled', 'focusable', 'focused', 'long-clickable', 'password', 'scrollable', 'selected'];
+    const pending = [{ input: root, target: output.documentElement, depth: 0 }];
+    let count = 0;
+    while (pending.length) {
+      const { input, target, depth } = pending.pop();
+      if (++count > 10000 || depth > 64) throw new Error();
+      if (depth > 0) {
+        if (input.nodeName !== 'node' || input.namespaceURI) throw new Error();
+        for (const name of allowed) {
+          const value = input.getAttribute(name);
+          if (value === 'true' || value === 'false') target.setAttribute(name, value);
+        }
+      }
+      for (let child = input.lastChild; child; child = child.previousSibling) {
+        if (child.nodeType !== 1) continue;
+        if (child.nodeName !== 'node' || child.namespaceURI) throw new Error();
+        const safeChild = output.createElement('node');
+        target.insertBefore(safeChild, target.firstChild);
+        pending.push({ input: child, target: safeChild, depth: depth + 1 });
+      }
+    }
+    return new XMLSerializer().serializeToString(output);
+  } catch {
+    throw new Error('UI XML rejected by the evidence sanitizer.');
+  }
 }
 
 export function sanitizeAndroidLogLine(line, knownPids) {
@@ -868,6 +895,7 @@ export class AndroidSyntheticTestSupervisor {
   }
 
   async runDeviceAction(action, options = {}) {
+    if (action === 'dumpUi') throw new Error('UI dump capture is disabled pending a verified evidence-safe mechanism.');
     const nonModifying = new Set(['verifyIsolation', 'verifyCleanup', 'readSyntheticPid', 'startLogCapture', 'stopLogCapture']);
     await this.#watchdogHealthy().then((healthy) => { this._healthy = healthy; });
     this.#authorize(action);
@@ -912,17 +940,6 @@ export class AndroidSyntheticTestSupervisor {
       await mkdir(dirname(outputPath), { recursive: true });
       await writeFile(outputPath, Buffer.from(result.stdout), { flag: 'wx' });
       return { path: outputPath, sha256: createHash('sha256').update(await readFile(outputPath)).digest('hex').toUpperCase() };
-    }
-    if (action === 'dumpUi') {
-      const remote = `/sdcard/tarawa-ui-${this.session.sessionId}.xml`;
-      await this.#invoke(['shell', 'uiautomator', 'dump', remote], action);
-      const local = resolve(options.outputPath || '');
-      const relativePath = relative(this.session.evidenceDirectory, local);
-      if (!local || relativePath.startsWith('..') || isAbsolute(relativePath)) throw new Error('UI dump path must remain inside the session evidence directory.');
-      const result = await this.#invoke(['pull', remote, local], action);
-      const sanitized = sanitizeUiXml(Buffer.from(result.stdout || '').toString('utf8'));
-      await writeFile(local, sanitized, { flag: 'wx' });
-      return { path: local, sha256: createHash('sha256').update(sanitized).digest('hex').toUpperCase() };
     }
     throw new Error(`Unsupported device action: ${action}`);
   }
