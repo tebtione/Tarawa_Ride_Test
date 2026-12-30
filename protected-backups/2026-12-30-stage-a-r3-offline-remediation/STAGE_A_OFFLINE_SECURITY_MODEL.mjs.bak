@@ -1,0 +1,203 @@
+const ID = /^fixture-[a-z0-9-]{1,48}$/;
+const SID = /^S-1-5-21-(?:[0-9]+-){3}[0-9]+$/;
+const STATES = new Set(['PENDING', 'COMMITTED', 'REJECTED', 'INTERRUPTED', 'CLEANED']);
+const stores = new WeakMap();
+const RESULT = (simulation, reason, extra = {}) => Object.freeze({
+  classification: 'INCONCLUSIVE', kind: 'SYNTHETIC_MOCK_ONLY', liveAuthorization: false, simulation, reason, ...extra,
+});
+
+function exact(value, keys) {
+  if (!value || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('INVALID_FIXTURE');
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  if (Reflect.ownKeys(descriptors).length !== keys.length ||
+      keys.some((key) => !Object.hasOwn(descriptors, key) || !Object.hasOwn(descriptors[key], 'value'))) throw new Error('INVALID_FIXTURE');
+  return value;
+}
+
+function integer(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function claim(value) {
+  exact(value, ['kind', 'runId', 'sessionId', 'requestId']);
+  if (value.kind !== 'SYNTHETIC_MOCK_ONLY' || !ID.test(value.runId) || !ID.test(value.sessionId) || !ID.test(value.requestId)) throw new Error('INVALID_FIXTURE');
+  return value;
+}
+
+function record(value) {
+  exact(value, ['runId', 'sessionId', 'requestId', 'state', 'updatedAtMs']);
+  if (!ID.test(value.runId) || !ID.test(value.sessionId) || !ID.test(value.requestId) ||
+      !STATES.has(value.state) || !integer(value.updatedAtMs)) throw new Error('INVALID_FIXTURE');
+  return { ...value };
+}
+
+function matching(state, request) {
+  const value = state.records.get(request.requestId);
+  return value && value.runId === request.runId && value.sessionId === request.sessionId ? value : null;
+}
+
+function transition(store, request, next, atMs) {
+  const state = stores.get(store);
+  const value = state && matching(state, request);
+  if (!value || value.state !== 'PENDING' || !integer(atMs) || atMs < value.updatedAtMs) throw new Error('INVALID_FIXTURE');
+  value.state = next;
+  value.updatedAtMs = atMs;
+}
+
+export function createSyntheticReplayStore(snapshot) {
+  const records = new Map();
+  if (snapshot !== undefined) {
+    exact(snapshot, ['kind', 'records']);
+    if (snapshot.kind !== 'SYNTHETIC_MOCK_ONLY' || !Array.isArray(snapshot.records) || snapshot.records.length > 128) throw new Error('INVALID_FIXTURE');
+    for (const candidate of snapshot.records) {
+      const value = record(candidate);
+      if (records.has(value.requestId) || [...records.values()].some((item) =>
+        (item.runId === value.runId && item.sessionId !== value.sessionId) || (item.sessionId === value.sessionId && item.runId !== value.runId))) throw new Error('INVALID_FIXTURE');
+      if (value.state === 'PENDING') value.state = 'INTERRUPTED';
+      records.set(value.requestId, value);
+    }
+  }
+  const store = Object.freeze({
+    reserve(request, atMs) {
+      try {
+        claim(request);
+        if (!integer(atMs) || records.size >= 128 || records.has(request.requestId) || [...records.values()].some((item) =>
+          (item.runId === request.runId && item.sessionId !== request.sessionId) || (item.sessionId === request.sessionId && item.runId !== request.runId))) throw new Error('INVALID_FIXTURE');
+        records.set(request.requestId, { runId: request.runId, sessionId: request.sessionId, requestId: request.requestId, state: 'PENDING', updatedAtMs: atMs });
+        return RESULT('RESERVED', 'SYNTHETIC_RESERVATION');
+      } catch { return RESULT('REJECTED', 'INVALID_OR_DUPLICATE'); }
+    },
+    snapshot() {
+      return RESULT('SNAPSHOT', 'SIMULATED_MEMORY_ONLY', { snapshot: Object.freeze({ kind: 'SYNTHETIC_MOCK_ONLY', records: Object.freeze([...records.values()].map((item) => Object.freeze({ ...item }))) }) });
+    },
+    cleanup(request, nowMs, retentionMs) {
+      try {
+        claim(request);
+        const value = matching(stores.get(store), request);
+        if (!value || !['COMMITTED', 'REJECTED'].includes(value.state) || !integer(nowMs) || !integer(retentionMs) ||
+            retentionMs < 60000 || nowMs < value.updatedAtMs || nowMs - value.updatedAtMs < retentionMs) throw new Error('INVALID_FIXTURE');
+        value.state = 'CLEANED';
+        value.updatedAtMs = nowMs;
+        return RESULT('CLEANED', 'SIMULATED_MEMORY_ONLY');
+      } catch { return RESULT('REJECTED', 'CLEANUP_BLOCKED'); }
+    },
+  });
+  stores.set(store, { records });
+  return store;
+}
+
+function server(value) {
+  exact(value, ['pid', 'creationTimeMs', 'sid', 'account', 'image', 'endpoint', 'endpointOwnerSid', 'generation', 'connectionId']);
+  if (!Number.isSafeInteger(value.pid) || value.pid < 1 || !integer(value.creationTimeMs) || !SID.test(value.sid) ||
+      typeof value.account !== 'string' || !/^FIXTURE\\[a-z0-9-]+$/.test(value.account) ||
+      !ID.test(value.image) || !ID.test(value.endpoint) || !SID.test(value.endpointOwnerSid) ||
+      !ID.test(value.generation) || !ID.test(value.connectionId)) throw new Error('INVALID_FIXTURE');
+  return value;
+}
+
+function observer(value, expectedSid) {
+  exact(value, ['kind', 'observerId', 'sid', 'independent', 'identityVerified', 'osSeparationModeled', 'evidenceProtected', 'lifecycleIndependent', 'sameAccountAccessDenied']);
+  if (value.kind !== 'SYNTHETIC_OBSERVER' || !ID.test(value.observerId) || !SID.test(value.sid) || value.sid === expectedSid ||
+      value.independent !== true || value.identityVerified !== true || value.osSeparationModeled !== true ||
+      value.evidenceProtected !== true || value.lifecycleIndependent !== true || value.sameAccountAccessDenied !== true) throw new Error('INVALID_FIXTURE');
+}
+
+function evidence(value, expected, expectedObserver, request, atMs) {
+  exact(value, ['kind', 'source', 'runId', 'sessionId', 'observedAtMs', 'server', 'token', 'observer']);
+  if (value.kind !== 'SYNTHETIC_MOCK_ONLY' || value.source !== 'INDEPENDENT_OBSERVER_FIXTURE' ||
+      value.runId !== request.runId || value.sessionId !== request.sessionId || value.observedAtMs !== atMs) throw new Error('INVALID_FIXTURE');
+  const actual = server(value.server);
+  if (Object.keys(expected).some((key) => expected[key] !== actual[key])) throw new Error('INVALID_FIXTURE');
+  const token = exact(value.token, ['userSid', 'integrity', 'restricted', 'impersonating']);
+  if (token.userSid !== expected.sid || token.integrity !== 'LOW' || token.restricted !== true || token.impersonating !== false) throw new Error('INVALID_FIXTURE');
+  observer(value.observer, expected.sid);
+  if (Object.keys(expectedObserver).some((key) => expectedObserver[key] !== value.observer[key])) throw new Error('INVALID_FIXTURE');
+}
+
+function parseStream(stream) {
+  exact(stream, ['kind', 'startMs', 'connectedMs', 'connectionDeadlineMs', 'readDeadlineMs', 'overallDeadlineMs', 'maxFrameBytes', 'maxSessionBytes', 'events']);
+  if (stream.kind !== 'SYNTHETIC_BYTES_ONLY' || !integer(stream.startMs) || !integer(stream.connectedMs) || stream.connectedMs < stream.startMs ||
+      !integer(stream.connectionDeadlineMs) || stream.connectionDeadlineMs < 1 || stream.connectedMs - stream.startMs > stream.connectionDeadlineMs ||
+      !integer(stream.readDeadlineMs) || stream.readDeadlineMs < 1 || !integer(stream.overallDeadlineMs) || stream.overallDeadlineMs < 1 ||
+      stream.connectedMs - stream.startMs > stream.overallDeadlineMs || !integer(stream.maxFrameBytes) || stream.maxFrameBytes < 1 || stream.maxFrameBytes > 256 ||
+      !integer(stream.maxSessionBytes) || stream.maxSessionBytes < 5 || stream.maxSessionBytes > 512 ||
+      !Array.isArray(stream.events) || stream.events.length < 1 || stream.events.length > 32) throw new Error('INVALID_FIXTURE');
+  const buffer = new Uint8Array(stream.maxFrameBytes + 5);
+  let used = 0;
+  let expectedLength = null;
+  let previousMs = stream.connectedMs;
+  for (let index = 0; index < stream.events.length; index++) {
+    const event = stream.events[index];
+    if (!event || !['DATA', 'EOF', 'CANCEL', 'INTERRUPT'].includes(event.kind)) throw new Error('INVALID_FIXTURE');
+    exact(event, event.kind === 'DATA' ? ['kind', 'atMs', 'bytes'] : ['kind', 'atMs']);
+    if (!integer(event.atMs) || event.atMs < previousMs || event.atMs - previousMs > stream.readDeadlineMs ||
+        event.atMs - stream.startMs > stream.overallDeadlineMs) throw new Error('INVALID_FIXTURE');
+    previousMs = event.atMs;
+    if (event.kind === 'CANCEL' || event.kind === 'INTERRUPT') return { outcome: 'INTERRUPTED', atMs: event.atMs };
+    if (event.kind === 'EOF') {
+      if (index !== stream.events.length - 1 || expectedLength === null || used !== expectedLength + 5) throw new Error('INVALID_FIXTURE');
+      const payload = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(5, used));
+      if (payload !== 'VISIBILITY_OK') throw new Error('INVALID_FIXTURE');
+      return { outcome: 'COMPLETE', atMs: event.atMs };
+    }
+    if (!(event.bytes instanceof Uint8Array) || event.bytes.length < 1 || used + event.bytes.length > stream.maxSessionBytes ||
+        used + event.bytes.length > buffer.length) throw new Error('INVALID_FIXTURE');
+    buffer.set(event.bytes, used);
+    used += event.bytes.length;
+    if (used >= 5 && expectedLength === null) {
+      if (buffer[0] !== 1) throw new Error('INVALID_FIXTURE');
+      expectedLength = new DataView(buffer.buffer).getUint32(1, false);
+      if (expectedLength < 1 || expectedLength > stream.maxFrameBytes || expectedLength + 5 > stream.maxSessionBytes) throw new Error('INVALID_FIXTURE');
+    }
+    if (expectedLength !== null && used > expectedLength + 5) throw new Error('INVALID_FIXTURE');
+  }
+  throw new Error('INVALID_FIXTURE');
+}
+
+export function evaluateSyntheticSecurityModel(options) {
+  let reserved = false;
+  let reservedAt = 0;
+  let store;
+  let request;
+  try {
+    exact(options, ['store', 'request', 'expectedServer', 'expectedObserver', 'openingEvidence', 'closingEvidence', 'stream', 'completion', 'fault']);
+    const { expectedServer, expectedObserver, openingEvidence, closingEvidence, stream, completion, fault } = options;
+    ({ store, request } = options);
+    if (!stores.has(store) || !['NONE', 'DURING_RESERVATION', 'DURING_COMMIT', 'WRITE_FAILURE', 'FLUSH_FAILURE', 'COMMIT_FAILURE'].includes(fault)) throw new Error('INVALID_FIXTURE');
+    claim(request);
+    const expected = server(expectedServer);
+    observer(expectedObserver, expected.sid);
+    if (!stream || !integer(stream.startMs) || expected.creationTimeMs > stream.startMs) throw new Error('INVALID_FIXTURE');
+    evidence(openingEvidence, expected, expectedObserver, request, stream.startMs);
+    reservedAt = stream.startMs;
+    if (store.reserve(request, reservedAt).simulation !== 'RESERVED') throw new Error('INVALID_FIXTURE');
+    reserved = true;
+    if (fault === 'DURING_RESERVATION') {
+      transition(store, request, 'INTERRUPTED', reservedAt);
+      return RESULT('INTERRUPTED', 'SYNTHETIC_OPERATION_INTERRUPTED');
+    }
+    const parsed = parseStream(stream);
+    if (parsed.outcome !== 'COMPLETE') {
+      transition(store, request, 'INTERRUPTED', parsed.atMs);
+      return RESULT('INTERRUPTED', 'SYNTHETIC_OPERATION_INTERRUPTED');
+    }
+    evidence(closingEvidence, expected, expectedObserver, request, parsed.atMs);
+    if (Object.keys(openingEvidence.observer).some((key) => openingEvidence.observer[key] !== closingEvidence.observer[key])) throw new Error('INVALID_FIXTURE');
+    exact(completion, ['kind', 'source', 'runId', 'sessionId', 'requestId', 'observerId', 'exitCode', 'completedAtMs', 'evidenceProtected']);
+    if (completion.kind !== 'SYNTHETIC_MOCK_ONLY' || completion.source !== 'INDEPENDENT_OBSERVER_FIXTURE' ||
+        completion.runId !== request.runId || completion.sessionId !== request.sessionId || completion.requestId !== request.requestId ||
+        completion.observerId !== closingEvidence.observer.observerId || completion.observerId !== openingEvidence.observer.observerId ||
+        completion.exitCode !== 0 || completion.completedAtMs !== parsed.atMs || completion.evidenceProtected !== true) throw new Error('INVALID_FIXTURE');
+    if (['DURING_COMMIT', 'WRITE_FAILURE', 'FLUSH_FAILURE', 'COMMIT_FAILURE'].includes(fault)) {
+      transition(store, request, 'INTERRUPTED', parsed.atMs);
+      return RESULT('INTERRUPTED', 'SYNTHETIC_OPERATION_INTERRUPTED');
+    }
+    transition(store, request, 'COMMITTED', parsed.atMs);
+    return RESULT('CONSISTENT', 'RUNTIME_EVIDENCE_REQUIRED');
+  } catch {
+    if (reserved) {
+      try { transition(store, request, 'REJECTED', reservedAt); } catch {}
+    }
+    return RESULT('REJECTED', 'INVALID_FIXTURE');
+  }
+}
