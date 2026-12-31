@@ -1,4 +1,9 @@
-@import "tailwindcss";
+@import "tailwindcss" source(none);
+@source "../index.html";
+@source "./main.tsx";
+@source "./App.tsx";
+@source "./components/**/*.tsx";
+@source "./context/**/*.tsx";
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {

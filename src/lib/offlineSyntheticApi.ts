@@ -801,8 +801,9 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
       const countryCode = String(body.countryCode || state.driver.countryCode);
       const cityId = Number(body.cityId || state.driver.cityId);
       if (!findSyntheticCity(countryCode, cityId)) return errorResponse('Choose a supported synthetic service area.', 422);
+      const previousDriver = state.driver;
       state.driver = {
-        ...state.driver,
+        ...previousDriver,
         fullName: String(body.fullName || state.driver.fullName),
         phone: String(body.phone || state.driver.phone),
         countryCode,
@@ -817,13 +818,24 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
         backgroundCheckStatus: 'passed',
         isOnline: false,
       };
-      persist();
+      if (!persist()) {
+        state.driver = previousDriver;
+        return errorResponse('Registration was not saved to local synthetic storage. Please retry.', 503);
+      }
       return response({ driver: state.driver, compliance: makeDriverCompliance(state.driver) });
     }
     if (path === '/api/driver/safety-ack' && method === 'POST') {
-      state.driver.safetyChecklistDone = body.safetyChecklistDone === true;
-      state.driver.safetyRulesAcceptedAt = state.driver.safetyChecklistDone ? requestTime : null;
-      persist();
+      const previousDriver = state.driver;
+      const safetyChecklistDone = body.safetyChecklistDone === true;
+      state.driver = {
+        ...previousDriver,
+        safetyChecklistDone,
+        safetyRulesAcceptedAt: safetyChecklistDone ? requestTime : null,
+      };
+      if (!persist()) {
+        state.driver = previousDriver;
+        return errorResponse('Safety acknowledgement was not saved to local synthetic storage. Please retry.', 503);
+      }
       return response({ driver: state.driver, compliance: makeDriverCompliance(state.driver) });
     }
     if (path === '/api/driver/availability' && method === 'PATCH') {
@@ -836,8 +848,9 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
       if (targetOnline && !isSyntheticLocationInArea(state.driver.countryCode, state.driver.cityId, lat, lng)) {
         return errorResponse('Synthetic driver GPS is outside the assigned service area.', 422);
       }
+      const previousDriver = state.driver;
       state.driver = {
-        ...state.driver,
+        ...previousDriver,
         isOnline: targetOnline,
         currentLat: lat,
         currentLng: lng,
@@ -845,7 +858,10 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
         lastLocationAt: targetOnline ? requestTime : state.driver.lastLocationAt,
         lastAvailabilityAt: requestTime,
       };
-      persist();
+      if (!persist()) {
+        state.driver = previousDriver;
+        return errorResponse('Availability was not saved to local synthetic storage. Please retry.', 503);
+      }
       return response({ driver: state.driver, compliance: makeDriverCompliance(state.driver) });
     }
     if (path === '/api/driver/location' && method === 'POST') {
@@ -854,14 +870,18 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
       if (!isSyntheticLocationInArea(state.driver.countryCode, state.driver.cityId, lat, lng)) {
         return errorResponse('Synthetic driver GPS is outside the assigned service area.', 422);
       }
+      const previousDriver = state.driver;
       state.driver = {
-        ...state.driver,
+        ...previousDriver,
         currentLat: lat,
         currentLng: lng,
         heading: Number(body.heading ?? 0),
         lastLocationAt: requestTime,
       };
-      persist();
+      if (!persist()) {
+        state.driver = previousDriver;
+        return errorResponse('Location was not saved to local synthetic storage. Please retry.', 503);
+      }
       return response({ driver: state.driver });
     }
 
@@ -958,8 +978,13 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
         driverVehicle: null,
         driverPlate: null,
       };
-      state.rides = [ride, ...state.rides];
-      persist();
+      const previousRides = state.rides;
+      state.rides = [ride, ...previousRides];
+      if (!persist()) {
+        state.rides = previousRides;
+        state.nextRideId = id;
+        return errorResponse('Booking was not saved to local synthetic storage. Please retry.', 503);
+      }
       return response({
         ride,
         paymentReceipt: {
@@ -1001,7 +1026,10 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
           driverPlate: state.driver.plateNumber,
         };
         state.rides[rideIndex] = assigned;
-        persist();
+        if (!persist()) {
+          state.rides[rideIndex] = currentRide;
+          return errorResponse('Acceptance was not saved to local synthetic storage. Please retry.', 503);
+        }
         return response({ ride: assigned, driver: state.driver, settlement: null });
       }
       if (action === 'decline' && method === 'POST') {
@@ -1011,7 +1039,10 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
         const result = advanceSyntheticRide(currentRide, 'declined', requestTime);
         if ('error' in result) return errorResponse(result.error, 409);
         state.rides[rideIndex] = result.ride;
-        persist();
+        if (!persist()) {
+          state.rides[rideIndex] = currentRide;
+          return errorResponse('Decline was not saved to local synthetic storage. Please retry.', 503);
+        }
         return response({ ride: result.ride });
       }
       if (action === 'status' && method === 'POST') {
@@ -1024,13 +1055,23 @@ export function createOfflineSyntheticApi(options: SyntheticApiOptions = {}): Sy
         if ('error' in result) return errorResponse(result.error, 409);
         state.rides[rideIndex] = result.ride;
         if (nextStatus === 'completed') {
+          const previousDriver = state.driver;
           result.ride.pointsEarned = Math.max(10, Math.round(result.ride.grossFareUsd * 10));
-          state.rides[rideIndex] = result.ride;
-          state.driver.totalTrips += 1;
-          state.driver.isOnline = false;
-          state.driver.lastAvailabilityAt = requestTime;
+          state.driver = {
+            ...previousDriver,
+            totalTrips: previousDriver.totalTrips + 1,
+            isOnline: false,
+            lastAvailabilityAt: requestTime,
+          };
+          if (!persist()) {
+            state.rides[rideIndex] = currentRide;
+            state.driver = previousDriver;
+            return errorResponse('Completion was not saved to local synthetic storage. Please retry.', 503);
+          }
+        } else if (!persist()) {
+          state.rides[rideIndex] = currentRide;
+          return errorResponse('Ride status was not saved to local synthetic storage. Please retry.', 503);
         }
-        persist();
         return response({ ride: result.ride, driver: state.driver });
       }
       if (action === 'cancel' && method === 'POST') {
